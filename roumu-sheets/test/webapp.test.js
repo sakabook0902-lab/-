@@ -215,3 +215,34 @@ test('届出書類：タスクから書類を判定・各書類の表示とPDF�
   const tg = x.ok(x.api(t, 'adm.filingTargets', {}));
   assert.strictEqual(Object.keys(tg.types).length, 9);
 });
+
+test('打刻・勤怠修正・画面表示で給与が自動計算される（確定済みは変わらない）', () => {
+  const x = env('');
+  const t = adminToken(x);
+  const pay = (ym, code) => x.ctx.read_('payroll').find((p) => p.ym === ym && p.code === code);
+  // 退勤打刻だけで今月（2026-11）の給与（下書き）ができる
+  assert.strictEqual(pay('2026-11', '1002'), undefined);
+  const me = x.ok(x.api(null, 'auth.pin', { code: '1002', pin: '2222' })).token;
+  x.ok(x.api(me, 'me.punch', { action: 'in' }));
+  assert.strictEqual(pay('2026-11', '1002'), undefined); // 出勤だけではまだ計算しない
+  assert.ok(x.ok(x.api(me, 'me.punch', { action: 'out' })).ok);
+  const p1 = pay('2026-11', '1002');
+  assert.strictEqual(p1.status, '下書き');
+  assert.ok(p1.calculated_at);
+  assert.ok(!pay('2026-11', '1001')); // 他の人は計算しない
+  // 管理者が勤怠を修正すると、その人の給与がすぐ変わる
+  const before = pay('2026-11', '1002').overtime;
+  x.ok(x.api(t, 'adm.saveAttendance', { code: '1002', date: '2026-11-02', clock_in: '09:00', clock_out: '23:00', break_minutes: 60 }));
+  assert.notStrictEqual(pay('2026-11', '1002').overtime, before);
+  // 給与計算画面を開くだけで全員分が計算される
+  const r = x.ok(x.api(t, 'adm.payroll', { ym: '2026-10' }));
+  assert.ok(r.rows.filter((row) => row.pay).length >= 2);
+  assert.ok(r.rows.every((row) => !row.pay || row.pay.calculated_at));
+  // 確定後は、勤怠を修正しても給与は変わらない
+  x.ok(x.api(t, 'adm.confirmPayroll', { ym: '2026-10' }));
+  const net = pay('2026-10', '1002').net;
+  x.ok(x.api(t, 'adm.saveAttendance', { code: '1002', date: '2026-10-05', clock_in: '09:00', clock_out: '23:30', break_minutes: 60 }));
+  x.ok(x.api(t, 'adm.payroll', { ym: '2026-10' }));
+  assert.strictEqual(pay('2026-10', '1002').net, net);
+  assert.strictEqual(pay('2026-10', '1002').status, '確定');
+});

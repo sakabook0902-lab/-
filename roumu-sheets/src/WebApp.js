@@ -251,6 +251,9 @@ var ADM_ACTIONS = {
     if (original) { update_('employees', original._row, v); admLog_(sess, '従業員情報更新', v.name); }
     else { append_('employees', v); admLog_(sess, '従業員登録', v.name); }
     var r = refreshAll_(); // 入社手続きタスク作成・固定的賃金の変更検知
+    var ymNow = today_().slice(0, 7);
+    autoRecalc_(v.code, Dates.ymAdd(ymNow, -1));
+    autoRecalc_(v.code, ymNow);
     return { code: v.code, created: r.created, changes: r.changes };
   },
   retire: function (d, sess) {
@@ -311,6 +314,7 @@ var ADM_ACTIONS = {
       if (row) update_('attendance', row._row, rec); else append_('attendance', rec);
     }
     admLog_(sess, '勤怠修正', e.name + ' ' + date + '：' + before + ' → ' + (cin || '-') + '〜' + (cout || '-') + ' 休憩' + Number(d.break_minutes || 0) + '分' + (d.note ? '（' + d.note + '）' : ''));
+    autoRecalc_(e.code, date.slice(0, 7));
     return true;
   },
 
@@ -318,13 +322,15 @@ var ADM_ACTIONS = {
   payroll: function (d) {
     var s = getSettings_();
     var ym = normalize_('ym', d.ym) || defaultYm_();
+    // 画面を開くたびに、最新の打刻・入力で下書きの給与を計算し直す（確定済みは変更しない）
+    if (d.autoCalc !== false) calcPayroll(ym, { silent: true });
     var inputs = read_('payInput').filter(function (i) { return i.ym === ym; });
     var pays = read_('payroll').filter(function (p) { return p.ym === ym; });
     var rows = activeEmployees_(ym).map(function (e) {
       var inp = inputs.filter(function (i) { return i.code === e.code; })[0] || {};
       var p = pays.filter(function (x) { return x.code === e.code; })[0];
       delete inp._row;
-      return { code: e.code, name: e.name, input: inp, pay: p ? { id: 'p:' + p._row, status: p.status, gross: p.gross, deduction_total: p.deduction_total, net: p.net, notes: p.notes, pdf: p.pdf, overtime: p.overtime } : null };
+      return { code: e.code, name: e.name, input: inp, pay: p ? { id: 'p:' + p._row, status: p.status, gross: p.gross, deduction_total: p.deduction_total, net: p.net, notes: p.notes, pdf: p.pdf, overtime: p.overtime, worked: p.worked, work_days: p.work_days, calculated_at: p.calculated_at } : null };
     });
     return { ym: ym, payYm: payYmOf_(ym, s), payDay: s.pay_day, rows: rows };
   },

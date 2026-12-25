@@ -65,6 +65,7 @@ var SHEETS = {
         ['deduction_total', '控除合計', 'num'], ['net', '差引支給額', 'num'], ['work_days', '出勤日数', 'num'], ['worked', '労働時間', 'text'],
         ['overtime', '時間外', 'text'], ['holiday', '法定休日', 'text'], ['night', '深夜', 'text'], ['base_days', '支払基礎日数', 'num'],
         ['remuneration', '報酬月額（社保）', 'num'], ['care', '介護保険対象', 'bool'], ['notes', '要確認事項', 'text'], ['confirmed_at', '確定日時', 'text'], ['pdf', '明細PDF', 'text'],
+        ['calculated_at', '計算日時', 'text'],
       ]),
   },
   tasks: {
@@ -489,6 +490,7 @@ function punchCore_(emp, action, place) {
         var extra = row.break_start ? since(row.break_start) : 0;
         update_('attendance', row._row, { clock_out: time, break_minutes: row.break_minutes + extra, break_start: '' });
         msg = emp.name + 'さん 退勤 ' + time + '　お疲れさまでした';
+        autoRecalc_(emp.code, row.work_date.slice(0, 7)); // 退勤した日の月の給与をすぐに計算し直す
       } else {
         throw new Error('不明な操作です');
       }
@@ -538,9 +540,11 @@ function menuCalcPayroll() {
   ui_alert_(r);
 }
 
-function calcPayroll(ym) {
+// opts.codes：対象の社員番号（省略時は全員）、opts.silent：操作ログを残さない（自動計算用）
+function calcPayroll(ym, opts) {
+  opts = opts || {};
   var s = getSettings_();
-  var emps = activeEmployees_(ym);
+  var emps = activeEmployees_(ym).filter(function (e) { return !opts.codes || opts.codes.indexOf(e.code) >= 0; });
   // 給与入力シートに対象月の行がない人は空行を追加（インセンティブ等を入力してもらう）
   var inputs = read_('payInput');
   emps.forEach(function (e) {
@@ -563,7 +567,7 @@ function calcPayroll(ym) {
     var r = Payroll.calculate({ emp: e, s: s, att: att, input: input, ym: ym, payYm: payYmOf_(ym, s) });
     var row = { ym: ym, pay_ym: r.payYm, code: e.code, name: e.name, status: '下書き', gross: r.gross, deduction_total: r.deductionTotal, net: r.net,
       work_days: att.workDays, worked: Att.fmtHours(att.worked), overtime: Att.fmtHours(att.overtime), holiday: Att.fmtHours(att.holiday), night: Att.fmtHours(att.night),
-      base_days: r.baseDays, remuneration: r.remuneration, care: r.care, notes: r.lines.notes.join(' / '), confirmed_at: '', pdf: '' };
+      base_days: r.baseDays, remuneration: r.remuneration, care: r.care, notes: r.lines.notes.join(' / '), confirmed_at: '', pdf: '', calculated_at: now_() };
     EARN_LABELS.forEach(function (l) { row['e:' + l] = 0; });
     DED_LABELS.forEach(function (l) { row['d:' + l] = 0; });
     r.lines.earnings.forEach(function (l) { row['e:' + l.label] = l.amount; });
@@ -572,11 +576,22 @@ function calcPayroll(ym) {
     if (r.lines.notes.length) warnings.push(e.name + '：' + r.lines.notes.join(' / '));
     calculated++;
   });
-  log_('給与計算', ym + '勤怠分 ' + calculated + '名（確定済み' + skipped + '名は対象外）');
+  if (!opts.silent) log_('給与計算', ym + '勤怠分 ' + calculated + '名（確定済み' + skipped + '名は対象外）');
   return ym + '勤怠分（' + payYmOf_(ym, s) + '支給）の給与を ' + calculated + '名分計算しました。' +
     (skipped ? '\n確定済みの ' + skipped + '名は再計算していません。' : '') +
     '\n\nインセンティブ・欠勤日数などは「給与入力」シートに入力してから、もう一度この操作を実行してください。' +
     (warnings.length ? '\n\n【要確認】\n' + warnings.join('\n') : '');
+}
+
+// 打刻・勤怠修正・従業員情報の変更のあとに、その人の給与（下書き）を自動で計算し直す
+// 確定済みの給与は変更しない。失敗しても元の操作（打刻など）は止めない
+function autoRecalc_(code, ym) {
+  try {
+    if (!ym) return;
+    calcPayroll(ym, { codes: code ? [code] : null, silent: true });
+  } catch (e) {
+    try { log_('給与の自動計算に失敗', (code || '全員') + ' ' + ym + '：' + e.message); } catch (x) { /* ignore */ }
+  }
 }
 
 function menuConfirmPayroll() {
@@ -904,6 +919,9 @@ function sendNotify_(text, force) {
 
 // 毎朝の自動実行（トリガーから呼ばれる）
 function dailyJob() {
+  var thisYm = today_().slice(0, 7);
+  autoRecalc_(null, Dates.ymAdd(thisYm, -1));
+  autoRecalc_(null, thisYm);
   var r = refreshAll_();
   var text = notifyText_(r.alerts);
   if (r.changes.length) text = '■ 固定的賃金の変更を検知（初回支給月を確認してください）\n・' + r.changes.join('\n・') + (text ? '\n' + text : '');
