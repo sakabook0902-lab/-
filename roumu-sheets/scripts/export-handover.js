@@ -30,7 +30,7 @@ execFileSync(process.execPath, [path.join(repo, 'roumu-sheets', 'scripts', 'buil
 fs.rmSync(out, { recursive: true, force: true });
 const skip = (f) => !['node_modules', '.clasp.json', '.clasprc.json', 'handover', 'export-handover.js'].includes(f);
 copy('roumu/src/lib');
-copy('roumu/test', null, (f) => /^(calc|extra|filings)\.test\.js$/.test(f));
+copy('roumu/test', null, (f) => /^(calc|extra|filings|hourly)\.test\.js$/.test(f));
 copy('roumu-sheets', null, skip);
 for (const f of ['CLAUDE.md', 'README.md', 'docs/SPEC.md', 'docs/FIRST_PROMPT.md']) copy(`roumu-sheets/handover/${f}`, f);
 
