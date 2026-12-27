@@ -8,10 +8,31 @@ const { load } = require('./gas-mock');
 execFileSync(process.execPath, [path.join(__dirname, '..', 'scripts', 'build.js')]);
 const NOW = '2026-11-14T06:00:00Z';
 
+// 月給の社員3名（固定残業代・インセンティブ・社会保険あり）を投入する（月給の機能の検証用）
+function seedMonthly(ctx) {
+  const emps = [
+    { code: '1001', name: '山田 太郎（デモ）', worker_type: '社員（月給）', birth_date: '1986-11-02', hire_date: '2024-09-01', pin: '1111', location: '五反田', base_salary: 300000, position_allowance: 30000, commute_allowance: 15000, fixed_ot_pay: 50000, fixed_ot_hours: 25, social_insurance: true, employment_insurance: true, health_std: 410000, pension_std: 410000, tax_column: '甲', dependents: 2, resident_tax_june: 21300, resident_tax_monthly: 20900 },
+    { code: '1002', name: '佐藤 花子（デモ）', worker_type: '社員（月給）', birth_date: '1994-04-10', hire_date: '2025-04-01', pin: '2222', location: '赤坂', base_salary: 250000, commute_allowance: 12000, fixed_ot_pay: 40000, fixed_ot_hours: 20, social_insurance: true, employment_insurance: true, health_std: 300000, pension_std: 300000, tax_column: '甲', dependents: 0, resident_tax_june: 13600, resident_tax_monthly: 13000 },
+    { code: '1003', name: '鈴木 一郎（デモ）', worker_type: '社員（月給）', birth_date: '1999-08-20', hire_date: '2026-11-16', pin: '3333', location: '五反田', base_salary: 230000, commute_allowance: 10000, fixed_ot_pay: 35000, fixed_ot_hours: 20, social_insurance: true, employment_insurance: true, health_std: 280000, pension_std: 280000, tax_column: '甲', dependents: 0, resident_tax_monthly: 9800 },
+  ];
+  emps.forEach((e) => ctx.append_('employees', e));
+  for (const ym of ['2026-10', '2026-11']) {
+    for (let d = 1; d <= 31; d++) {
+      const date = `${ym}-${String(d).padStart(2, '0')}`;
+      const wd = new Date(date + 'T00:00:00Z').getUTCDay();
+      if (date >= '2026-11-14' || Number.isNaN(wd) || wd === 0 || wd === 6 || (ym === '2026-11' && d > 30)) continue;
+      ctx.append_('attendance', { code: '1001', name: emps[0].name, work_date: date, clock_in: '09:00', clock_out: d % 3 === 0 ? '21:30' : '20:00', break_minutes: 60, work_place: '五反田' });
+      ctx.append_('attendance', { code: '1002', name: emps[1].name, work_date: date, clock_in: '09:30', clock_out: d % 4 === 0 ? '22:45' : '19:30', break_minutes: 60, work_place: d % 2 ? '赤坂' : 'リモート' });
+    }
+  }
+  ctx.append_('leaves', { code: '1002', name: emps[1].name, leave_date: '2026-10-15', days: 1, note: '私用' });
+  ctx.refreshAll_();
+}
+
 function env(email) {
   const e = load({ now: NOW, email });
   e.ctx.menuSetup();
-  e.ctx.menuSeedDemo();
+  seedMonthly(e.ctx);
   const api = (token, action, data) => e.ctx.api({ token, action, data });
   const ok = (r) => { assert.ok(r.ok, r.error); return r.result; };
   return { ...e, api, ok };
@@ -245,4 +266,45 @@ test('打刻・勤怠修正・画面表示で給与が自動計算される（�
   x.ok(x.api(t, 'adm.payroll', { ym: '2026-10' }));
   assert.strictEqual(pay('2026-10', '1002').net, net);
   assert.strictEqual(pay('2026-10', '1002').status, '確定');
+});
+
+test('時給のインターン・業務委託：自動計算・支払明細・勤務状況（リアルタイム）', () => {
+  const x = load({ now: NOW, email: 'owner@example.com' });
+  x.ctx.menuSetup();
+  x.ctx.menuSeedDemo();
+  const ok = (r) => { assert.ok(r.ok, r.error); return r.result; };
+  const t = ok(x.ctx.api({ action: 'auth.init' })).token;
+  const p = ok(x.ctx.api({ token: t, action: 'adm.payroll', data: { ym: '2026-10' } }));
+  const pay = (code) => x.ctx.read_('payroll').find((r) => r.ym === '2026-10' && r.code === code);
+  // インターン：時給×時間（社会保険なし）
+  const intern = pay('1001');
+  assert.strictEqual(intern.kind, '給与');
+  assert.ok(intern['e:基本給（時給）'] > 0);
+  assert.ok(intern['e:通勤手当（非課税）'] > 0);
+  assert.strictEqual(intern['d:健康保険料'], 0);
+  // 業務委託：報酬＋消費税、給与の控除なし
+  const fee = pay('1002');
+  assert.strictEqual(fee.kind, '業務委託報酬');
+  assert.strictEqual(fee['e:消費税'], Math.floor(fee['e:業務委託報酬'] * 0.1));
+  assert.strictEqual(fee.net, fee['e:業務委託報酬'] + fee['e:消費税']);
+  assert.ok(p.rows.length === 2);
+  const slip = ok(x.ctx.api({ token: t, action: 'adm.slip', data: { id: p.rows.find((r) => r.code === '1002').pay.id } })).html;
+  assert.match(slip, /支払明細書（業務委託報酬）/);
+  // 業務委託は有給・36協定の対象外
+  const me = ok(x.ctx.api({ action: 'auth.pin', data: { code: '1002', pin: '2222' } })).token;
+  assert.strictEqual(ok(x.ctx.api({ token: me, action: 'me.leave' })).notApplicable, true);
+  const home = ok(x.ctx.api({ token: me, action: 'me.home' }));
+  assert.strictEqual(home.status.contractor, true);
+  // 打刻するとダッシュボードに「勤務中」と表示される
+  ok(x.ctx.api({ token: me, action: 'me.punch', data: { action: 'in', place: 'リモート' } }));
+  const dash = ok(x.ctx.api({ token: t, action: 'adm.dashboard' }));
+  const live = dash.live.find((l) => l.code === '1002');
+  assert.strictEqual(live.state, '勤務中');
+  assert.strictEqual(live.type, '業務委託（時給）');
+  assert.ok(dash.live.find((l) => l.code === '1001').month !== '0:00');
+  ok(x.ctx.api({ token: me, action: 'me.punch', data: { action: 'out' } }));
+  assert.strictEqual(ok(x.ctx.api({ token: t, action: 'adm.dashboard' })).live.find((l) => l.code === '1002').state, '退勤済み');
+  // インターン（週3日）は比例付与
+  const lv = ok(x.ctx.api({ token: t, action: 'adm.employee', data: { code: '1001' } })).leave;
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(lv.grants.map((g) => g.days))), [5, 6]);
 });

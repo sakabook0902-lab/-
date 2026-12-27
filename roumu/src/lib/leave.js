@@ -1,15 +1,31 @@
 // 年次有給休暇：法定付与日数の自動計算、残日数（古い付与分から消化・2年で時効）、年5日取得義務のチェック
-// 対象は週5日以上（または週30時間以上）勤務の通常の労働者。比例付与・前倒し付与には未対応。
+// 週5日以上（または週30時間以上）は通常の付与、週4日以下かつ週30時間未満は比例付与（労基則24条の3）。前倒し付与には未対応。
 const { addMonths, addYears, diffDays } = require('./dates');
 
 const GRANT_DAYS = [10, 11, 12, 14, 16, 18, 20];
+// 比例付与（週の所定労働日数ごと。6ヶ月, 1年6ヶ月, 2年6ヶ月 … 6年6ヶ月以上）
+const PROPORTIONAL = {
+  4: [7, 8, 9, 10, 12, 13, 15],
+  3: [5, 6, 6, 8, 9, 10, 11],
+  2: [3, 4, 4, 5, 6, 6, 7],
+  1: [1, 2, 2, 2, 3, 3, 3],
+};
 
-function grantSchedule(hireDate, untilDate) {
+// opts: { weeklyDays, weeklyHours } 週の所定労働日数・時間（未登録なら通常の付与）
+function grantTable(opts = {}) {
+  const d = Number(opts.weeklyDays || 0);
+  const h = Number(opts.weeklyHours || 0);
+  if (!d || d >= 5 || h >= 30) return GRANT_DAYS;
+  return PROPORTIONAL[Math.max(1, Math.min(4, Math.floor(d)))];
+}
+
+function grantSchedule(hireDate, untilDate, opts = {}) {
+  const table = grantTable(opts);
   const grants = [];
   let i = 0;
   let date = addMonths(hireDate, 6);
   while (date <= untilDate) {
-    grants.push({ date, days: GRANT_DAYS[Math.min(i, GRANT_DAYS.length - 1)], expires: addYears(date, 2) });
+    grants.push({ date, days: table[Math.min(i, table.length - 1)], expires: addYears(date, 2) });
     i++;
     date = addYears(addMonths(hireDate, 6), i);
   }
@@ -21,8 +37,8 @@ function grantSchedule(hireDate, untilDate) {
  * @param usages [{leave_date, days}] 取得実績
  * @param today 基準日
  */
-function leaveStatus(hireDate, usages, today) {
-  const grants = grantSchedule(hireDate, today).map((g) => ({ ...g, used: 0 }));
+function leaveStatus(hireDate, usages, today, opts = {}) {
+  const grants = grantSchedule(hireDate, today, opts).map((g) => ({ ...g, used: 0 }));
   const sorted = [...usages].sort((a, b) => a.leave_date.localeCompare(b.leave_date));
   const unassigned = [];
   for (const u of sorted) {
@@ -55,8 +71,8 @@ function leaveStatus(hireDate, usages, today) {
     }
     obligation = { periodStart: latest.date, periodEnd, taken, required: 5, daysLeft, level };
   }
-  const next = grantSchedule(hireDate, addYears(today, 2)).find((g) => g.date > today) || null;
+  const next = grantSchedule(hireDate, addYears(today, 2), opts).find((g) => g.date > today) || null;
   return { grants, balance, obligation, unassigned, nextGrant: next };
 }
 
-module.exports = { grantSchedule, leaveStatus, GRANT_DAYS };
+module.exports = { grantSchedule, leaveStatus, GRANT_DAYS, PROPORTIONAL };

@@ -34,7 +34,7 @@ function isAdminEmail_(email, s) {
 }
 
 function sessionInfo_(sess) {
-  return { name: sess.name, code: sess.code || '', isAdmin: !!sess.isAdmin, isEmployee: !!sess.code, via: sess.via };
+  return { name: sess.name, code: sess.code || '', isAdmin: !!sess.isAdmin, isEmployee: !!sess.code, contractor: !!sess.contractor, via: sess.via };
 }
 
 function menuSetAdminPassword() {
@@ -89,7 +89,7 @@ var AUTH_ACTIONS = {
     var admin = isAdminEmail_(email, s);
     var requirePin = String(s.punch_require_pin).toUpperCase() === 'TRUE';
     if ((emp && !requirePin) || admin) {
-      var sess = { email: email, name: emp ? emp.name : email, code: emp && !requirePin ? emp.code : '', isAdmin: admin, via: 'google' };
+      var sess = { email: email, name: emp ? emp.name : email, code: emp && !requirePin ? emp.code : '', isAdmin: admin, via: 'google', contractor: !!(emp && Payroll.isContractor(emp)) };
       return { company: s.company_name, token: newSession_(sess), me: sessionInfo_(sess) };
     }
     return { company: s.company_name, needLogin: true, adminPasswordEnabled: !!PropertiesService.getScriptProperties().getProperty('adminPwHash') };
@@ -97,7 +97,7 @@ var AUTH_ACTIONS = {
   pin: function (d) {
     var emp = authPunch_(d.code, d.pin);
     if (emp.leave_date && emp.leave_date < today_()) throw new Error('退職済みのためログインできません');
-    var sess = { email: '', name: emp.name, code: emp.code, isAdmin: false, via: 'pin' };
+    var sess = { email: '', name: emp.name, code: emp.code, isAdmin: false, via: 'pin', contractor: Payroll.isContractor(emp) };
     log_('ログイン（PIN）', emp.name);
     return { token: newSession_(sess), me: sessionInfo_(sess) };
   },
@@ -180,6 +180,7 @@ var ME_ACTIONS = {
   slips: function (emp) { return slipsOf_(emp.code); },
   slip: function (emp, d) { return slipById_(String(d.id), emp.code); },
   leave: function (emp) {
+    if (Payroll.isContractor(emp)) return { notApplicable: true };
     var l = leaveOf_(emp);
     var usages = read_('leaves').filter(function (x) { return x.code === emp.code; }).map(function (x) { return { date: x.leave_date, days: x.days, note: x.note }; })
       .sort(function (a, b) { return a.date < b.date ? 1 : -1; });
@@ -194,9 +195,44 @@ function admLog_(sess, action, detail) {
   try { append_('log', { at: now_(), actor: sess.actor, action: action, detail: detail || '' }); } catch (e) { /* ignore */ }
 }
 
+// 勤務状況（リアルタイム）：今日の状態・今日／今週／今月の稼働時間
+function liveStatus_(emps) {
+  var s = getSettings_();
+  var n = Dates.nowJst();
+  var t = n.date, ym = t.slice(0, 7);
+  var nowMin = Number(n.time.slice(0, 2)) * 60 + Number(n.time.slice(3, 5));
+  var toMin = function (hm) { return Number(hm.slice(0, 2)) * 60 + Number(hm.slice(3, 5)); };
+  var recs = read_('attendance');
+  var weekStart = Dates.addDays(t, -Dates.weekday(t));
+  return emps.map(function (e) {
+    var mine = recs.filter(function (r) { return r.code === e.code; });
+    var today = mine.filter(function (r) { return r.work_date === t; })[0];
+    // 日をまたいで勤務中の場合（前日の出勤・退勤なし）
+    var open = today && today.clock_in && !today.clock_out ? today : mine.filter(function (r) { return r.work_date === Dates.addDays(t, -1) && r.clock_in && !r.clock_out; })[0];
+    var state = '未出勤', liveMin = 0;
+    if (open) {
+      var start = toMin(open.clock_in) - (open.work_date < t ? 1440 : 0);
+      var brk = Number(open.break_minutes || 0) + (open.break_start ? Math.max(0, nowMin - toMin(open.break_start) + (toMin(open.break_start) > nowMin ? 1440 : 0)) : 0);
+      liveMin = Math.max(0, nowMin - start - brk);
+      state = open.break_start ? '休憩中' : '勤務中';
+    } else if (today && today.clock_out) state = '退勤済み';
+    var done = function (from, to) {
+      return mine.filter(function (r) { return r.work_date >= from && r.work_date <= to && r.clock_in && r.clock_out; })
+        .reduce(function (sum, r) { return sum + Att.calcDay(r, s).worked; }, 0);
+    };
+    return {
+      code: e.code, name: e.name, type: e.worker_type || '', state: state, place: (today || open || {}).work_place || '',
+      in: (open || today || {}).clock_in || '', out: today && today.clock_out ? today.clock_out : '', breakStart: open && open.break_start ? open.break_start : '',
+      today: Att.fmtHours((today && today.clock_out ? Att.calcDay(today, s).worked : 0) + liveMin),
+      week: Att.fmtHours(done(weekStart, t) + liveMin), month: Att.fmtHours(done(ym + '-01', t) + liveMin),
+    };
+  });
+}
+
 function empPublic_(e, t) {
   var status = e.leave_date && e.leave_date < t ? '退職' : e.leave_date ? '退職予定' : e.hire_date > t ? '入社予定' : '在籍';
   return { code: e.code, name: e.name, location: e.location, employment_type: e.employment_type, hire_date: e.hire_date, leave_date: e.leave_date, status: status,
+    worker_type: e.worker_type, hourly_rate: e.hourly_rate,
     base_salary: e.base_salary, fixed_ot_pay: e.fixed_ot_pay, fixed_ot_hours: e.fixed_ot_hours, email: e.email };
 }
 
@@ -206,13 +242,9 @@ var ADM_ACTIONS = {
   dashboard: function () {
     var a = collectAlerts_();
     var t = today_();
-    var punches = read_('attendance').filter(function (r) { return r.work_date === t; });
     var emps = activeEmployees_(t.slice(0, 7)).filter(function (e) { return (!e.leave_date || e.leave_date >= t) && e.hire_date <= t; });
     a.tasks.forEach(function (x) { x.filing = filingForTask_(x.key); });
-    return {
-      today: t, alerts: a,
-      punches: emps.map(function (e) { var p = punches.filter(function (x) { return x.code === e.code; })[0] || {}; return { name: e.name, code: e.code, in: p.clock_in || '', out: p.clock_out || '', place: p.work_place || '' }; }),
-    };
+    return { today: t, now: Dates.nowJst().time, alerts: a, live: liveStatus_(emps) };
   },
   refresh: function (d, sess) { var r = refreshAll_(); admLog_(sess, 'ダッシュボード更新', 'タスク' + r.created + '件作成'); return { created: r.created, changes: r.changes }; },
 
@@ -288,7 +320,7 @@ var ADM_ACTIONS = {
     return { ym: ym, rows: activeEmployees_(ym).map(function (e) {
       var sm = monthAttendance_(e.code, ym, s, recs).summary;
       return { code: e.code, name: e.name, workDays: sm.workDays, worked: Att.fmtHours(sm.worked), overtime: Att.fmtHours(sm.overtime), over60: Att.fmtHours(sm.overtimeOver60),
-        holiday: Att.fmtHours(sm.holiday), night: Att.fmtHours(sm.night), incomplete: sm.incomplete, alerts: alerts36_(e.code, ym, s, recs) };
+        holiday: Att.fmtHours(sm.holiday), night: Att.fmtHours(sm.night), incomplete: sm.incomplete, type: e.worker_type || '', alerts: Payroll.isContractor(e) ? [] : alerts36_(e.code, ym, s, recs) };
     }) };
   },
   attendanceEmp: function (d) {
@@ -297,7 +329,7 @@ var ADM_ACTIONS = {
     var s = getSettings_();
     var ym = normalize_('ym', d.ym) || today_().slice(0, 7);
     var r = monthDays_(e.code, ym, s);
-    r.name = e.name; r.code = e.code; r.alerts = alerts36_(e.code, ym, s); r.legalHoliday = Number(s.legal_holiday_weekday);
+    r.name = e.name; r.code = e.code; r.alerts = Payroll.isContractor(e) ? [] : alerts36_(e.code, ym, s); r.contractor = Payroll.isContractor(e); r.legalHoliday = Number(s.legal_holiday_weekday);
     return r;
   },
   saveAttendance: function (d, sess) {
@@ -330,7 +362,7 @@ var ADM_ACTIONS = {
       var inp = inputs.filter(function (i) { return i.code === e.code; })[0] || {};
       var p = pays.filter(function (x) { return x.code === e.code; })[0];
       delete inp._row;
-      return { code: e.code, name: e.name, input: inp, pay: p ? { id: 'p:' + p._row, status: p.status, gross: p.gross, deduction_total: p.deduction_total, net: p.net, notes: p.notes, pdf: p.pdf, overtime: p.overtime, worked: p.worked, work_days: p.work_days, calculated_at: p.calculated_at } : null };
+      return { code: e.code, name: e.name, input: inp, pay: p ? { id: 'p:' + p._row, status: p.status, gross: p.gross, deduction_total: p.deduction_total, net: p.net, notes: p.notes, pdf: p.pdf, overtime: p.overtime, worked: p.worked, work_days: p.work_days, calculated_at: p.calculated_at, kind: p.kind } : null };
     });
     return { ym: ym, payYm: payYmOf_(ym, s), payDay: s.pay_day, rows: rows };
   },

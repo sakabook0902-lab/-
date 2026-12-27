@@ -11,10 +11,11 @@ var Bonus = __req('bonus');
 var YearEnd = __req('yearEnd');
 var Zengin = __req('zengin');
 var Filings = __req('filings');
+var Contractor = __req('contractor');
 
 // ---------- シート定義 [キー, 見出し, 型] ----------
 // 型: text / num / numOrNull / bool / date / time / ym / hours（表示用）
-var EARN_LABELS = ['基本給', '役職手当', '固定残業代', '超過残業手当', '休日労働手当', '深夜労働手当', 'インセンティブ', 'インセンティブ割増', 'その他手当', '通勤手当（非課税）', '欠勤控除'];
+var EARN_LABELS = ['基本給（時給）', '時間外割増', '業務委託報酬', '成果報酬', '消費税', '立替経費', '基本給', '役職手当', '固定残業代', '超過残業手当', '休日労働手当', '深夜労働手当', 'インセンティブ', 'インセンティブ割増', 'その他手当', '通勤手当（非課税）', '欠勤控除'];
 var DED_LABELS = ['健康保険料', '子ども・子育て支援金', '厚生年金保険料', '雇用保険料', '源泉所得税', '住民税', 'その他控除', '年末調整過不足'];
 
 var SHEETS = {
@@ -24,6 +25,8 @@ var SHEETS = {
     name: '従業員', color: '#2563eb',
     cols: [
       ['code', '社員番号', 'text'], ['name', '氏名', 'text'], ['name_kana', 'フリガナ', 'text'], ['email', 'Googleアカウント（メール）', 'text'],
+      ['worker_type', '区分', 'text'], ['hourly_rate', '時給（報酬単価）', 'num'], ['weekly_days', '週の所定労働日数', 'num'], ['commute_per_day', '交通費（1日あたり）', 'num'],
+      ['tax_mode', '消費税の扱い（外税/内税/免税）', 'text'], ['invoice_number', 'インボイス登録番号', 'text'], ['contractor_withholding', '報酬の源泉徴収あり', 'bool'],
       ['birth_date', '生年月日', 'date'], ['gender', '性別', 'text'], ['address', '住所', 'text'], ['job', '従事する業務', 'text'],
       ['location', '拠点', 'text'], ['employment_type', '雇用形態', 'text'], ['hire_date', '入社日', 'date'], ['leave_date', '退職日', 'date'],
       ['leave_reason', '退職事由', 'text'], ['pin', '打刻PIN', 'text'], ['base_salary', '基本給', 'num'], ['position_allowance', '役職手当', 'num'],
@@ -57,7 +60,7 @@ var SHEETS = {
   },
   payroll: {
     name: '給与', color: '#d97706',
-    cols: [['ym', '勤怠月', 'ym'], ['pay_ym', '支給月', 'ym'], ['code', '社員番号', 'text'], ['name', '氏名', 'text'], ['status', '状態', 'text']]
+    cols: [['ym', '勤怠月', 'ym'], ['pay_ym', '支給月', 'ym'], ['code', '社員番号', 'text'], ['name', '氏名', 'text'], ['status', '状態', 'text'], ['kind', '区分', 'text']]
       .concat(EARN_LABELS.map(function (l) { return ['e:' + l, l, 'num']; }))
       .concat([['gross', '総支給額', 'num']])
       .concat(DED_LABELS.map(function (l) { return ['d:' + l, l, 'num']; }))
@@ -115,6 +118,7 @@ var SHEETS = {
 // ---------- 設定項目 ----------
 var SETTING_DEFS = [
   ['company_name', '会社名', '株式会社ニジ看護転職', ''],
+  ['min_wage', '【要確認】最低賃金（時給・円）', '1226', '東京都 令和7年10月〜の額。改定（毎年10月頃）のたびに更新。下回る時給があれば給与計算で警告'],
   ['pay_month_offset', '支給月（勤怠月の何ヶ月後）', '1', '末締め翌月払いなら1、当月払いなら0'],
   ['pay_day', '給与支給日', '25', ''],
   ['daily_legal_minutes', '1日の法定労働時間（分）', '480', ''],
@@ -388,7 +392,7 @@ function alerts36_(code, ym, s, allRecs) {
 function leaveOf_(emp, allLeaves) {
   var usages = (allLeaves || read_('leaves')).filter(function (l) { return l.code === emp.code && l.leave_date; })
     .map(function (l) { return { leave_date: l.leave_date, days: l.days || 1 }; });
-  return Leave.leaveStatus(emp.hire_date, usages, today_());
+  return Leave.leaveStatus(emp.hire_date, usages, today_(), { weeklyDays: emp.weekly_days, weeklyHours: emp.weekly_hours });
 }
 
 function payYmOf_(ym, s) { return Dates.ymAdd(ym, Number(s.pay_month_offset || 0)); }
@@ -507,10 +511,13 @@ function punchCore_(emp, action, place) {
 function myStatus_(emp, s) {
   var ym = Dates.nowJst().date.slice(0, 7);
   var res = monthAttendance_(emp.code, ym, s);
-  var lv = leaveOf_(emp);
+  var contractor = Payroll.isContractor(emp);
+  var lv = contractor ? { balance: null, obligation: null } : leaveOf_(emp);
   var today = res.days.filter(function (d) { return d.work_date === today_(); })[0];
+  var est = read_('payroll').filter(function (p) { return p.code === emp.code && p.ym === ym; })[0];
   return {
     ym: ym, workDays: res.summary.workDays, worked: Att.fmtHours(res.summary.worked), overtime: Att.fmtHours(res.summary.overtime),
+    contractor: contractor, estimate: est ? { gross: est.gross, net: est.net, status: est.status, at: est.calculated_at } : null,
     leaveBalance: lv.balance, obligation: lv.obligation ? { taken: lv.obligation.taken, periodEnd: lv.obligation.periodEnd } : null,
     today: today ? { in: today.clock_in || '', out: today.clock_out || '', breakStart: today.break_start || '' } : null,
   };
@@ -564,8 +571,10 @@ function calcPayroll(ym, opts) {
       withholdingOverride: inp.withholdingOverride === '' || inp.withholdingOverride === undefined ? '' : Number(inp.withholdingOverride),
     };
     var att = monthAttendance_(e.code, ym, s, recs).summary;
-    var r = Payroll.calculate({ emp: e, s: s, att: att, input: input, ym: ym, payYm: payYmOf_(ym, s) });
-    var row = { ym: ym, pay_ym: r.payYm, code: e.code, name: e.name, status: '下書き', gross: r.gross, deduction_total: r.deductionTotal, net: r.net,
+    // 業務委託は報酬（給与ではない）、それ以外は給与として計算
+    var r = Payroll.isContractor(e) ? Contractor.calculateFee({ emp: e, att: att, input: input, ym: ym, payYm: payYmOf_(ym, s) })
+      : Payroll.calculate({ emp: e, s: s, att: att, input: input, ym: ym, payYm: payYmOf_(ym, s) });
+    var row = { ym: ym, pay_ym: r.payYm, code: e.code, name: e.name, status: '下書き', kind: r.contractor ? '業務委託報酬' : '給与', gross: r.gross, deduction_total: r.deductionTotal, net: r.net,
       work_days: att.workDays, worked: Att.fmtHours(att.worked), overtime: Att.fmtHours(att.overtime), holiday: Att.fmtHours(att.holiday), night: Att.fmtHours(att.night),
       base_days: r.baseDays, remuneration: r.remuneration, care: r.care, notes: r.lines.notes.join(' / '), confirmed_at: '', pdf: '', calculated_at: now_() };
     EARN_LABELS.forEach(function (l) { row['e:' + l] = 0; });
@@ -673,8 +682,9 @@ var SLIP_CSS = 'body{font-family:sans-serif;font-size:11pt;margin:24px}.slip h1{
 function slipBody_(p, s) {
   var rowsE = EARN_LABELS.filter(function (l) { return p['e:' + l]; }).map(function (l) { return '<tr><td>' + l + '</td><td class="n">' + yen_(p['e:' + l]) + '</td></tr>'; }).join('');
   var rowsD = DED_LABELS.filter(function (l) { return p['d:' + l]; }).map(function (l) { return '<tr><td>' + (l === '健康保険料' && p.care ? '健康保険料（介護含む）' : l) + '</td><td class="n">' + yen_(p['d:' + l]) + '</td></tr>'; }).join('');
-  return '<div class="slip"><h1>給与明細書</h1><p><b>' + esc_(p.name) + '</b> 様（' + esc_(p.code) + '）<br>' + p.pay_ym.replace('-', '年') + '月' + esc_(s.pay_day) + '日支給（' + p.ym.replace('-', '年') + '月勤怠分）　' + esc_(s.company_name) + '</p>' +
-    '<table><tr><th>出勤日数</th><th>労働時間</th><th>時間外</th><th>法定休日</th><th>深夜</th></tr><tr><td>' + p.work_days + '日</td><td>' + esc_(p.worked) + '</td><td>' + esc_(p.overtime) + '</td><td>' + esc_(p.holiday) + '</td><td>' + esc_(p.night) + '</td></tr></table>' +
+  var fee = p.kind === '業務委託報酬';
+  return '<div class="slip"><h1>' + (fee ? '支払明細書（業務委託報酬）' : '給与明細書') + '</h1><p><b>' + esc_(p.name) + '</b> 様（' + esc_(p.code) + '）<br>' + p.pay_ym.replace('-', '年') + '月' + esc_(s.pay_day) + '日支払（' + p.ym.replace('-', '年') + '月' + (fee ? '稼働分' : '勤怠分') + '）　' + esc_(s.company_name) + '</p>' +
+    '<table><tr><th>' + (fee ? '稼働日数' : '出勤日数') + '</th><th>' + (fee ? '稼働時間' : '労働時間') + '</th><th>時間外</th><th>法定休日</th><th>深夜</th></tr><tr><td>' + p.work_days + '日</td><td>' + esc_(p.worked) + '</td><td>' + esc_(p.overtime) + '</td><td>' + esc_(p.holiday) + '</td><td>' + esc_(p.night) + '</td></tr></table>' +
     '<div class="cols"><div><h3>支給</h3><table>' + rowsE + '<tr><th>総支給額</th><th class="n">' + yen_(p.gross) + '</th></tr></table></div>' +
     '<div><h3>控除</h3><table>' + rowsD + '<tr><th>控除合計</th><th class="n">' + yen_(p.deduction_total) + '</th></tr></table></div></div>' +
     '<table><tr><th style="width:50%">差引支給額</th><th class="n" style="font-size:14pt">' + yen_(p.net) + ' 円</th></tr></table></div>';
@@ -828,6 +838,7 @@ function collectAlerts_() {
     .sort(function (a, b) { return a.due_date < b.due_date ? -1 : 1; });
   var ot = [], lv = [], missing = [];
   emps.forEach(function (e) {
+    if (Payroll.isContractor(e)) return; // 業務委託は労働時間管理・有給の対象外
     alerts36_(e.code, ym, s, recs).forEach(function (a) { ot.push({ level: a.level, text: e.name + '：' + a.msg }); });
     var l = leaveOf_(e, leaves);
     if (l.obligation && l.obligation.level !== 'ok') lv.push({ level: l.obligation.level, text: e.name + '：取得 ' + l.obligation.taken + ' / 5日（' + l.obligation.periodEnd + ' の前日まで・残り' + l.obligation.daysLeft + '日）' });
@@ -1032,10 +1043,17 @@ function menuSeedDemo() {
   if (employees_().length) { ui_alert_('従業員シートにデータがあるため、デモデータは投入しません'); return; }
   var t = today_();
   var ymNow = t.slice(0, 7), ymPrev = Dates.ymAdd(ymNow, -1);
+  // 対象者（時給のインターン・業務委託）を想定した架空のデータ
   var demo = [
-    { code: '1001', name: '山田 太郎（デモ）', birth_date: '1986-11-02', gender: '男', job: '営業', location: '五反田', employment_type: '正社員', hire_date: '2024-09-01', pin: '1111', base_salary: 300000, position_allowance: 30000, commute_allowance: 15000, fixed_ot_pay: 50000, fixed_ot_hours: 25, social_insurance: true, employment_insurance: true, health_std: 410000, pension_std: 410000, tax_column: '甲', dependents: 2, resident_tax_june: 21300, resident_tax_monthly: 20900 },
-    { code: '1002', name: '佐藤 花子（デモ）', birth_date: '1994-04-10', gender: '女', job: 'キャリアアドバイザー', location: '赤坂', employment_type: '正社員', hire_date: '2025-04-01', pin: '2222', base_salary: 250000, commute_allowance: 12000, fixed_ot_pay: 40000, fixed_ot_hours: 20, social_insurance: true, employment_insurance: true, health_std: 300000, pension_std: 300000, tax_column: '甲', dependents: 0, resident_tax_june: 13600, resident_tax_monthly: 13000 },
-    { code: '1003', name: '鈴木 一郎（デモ）', birth_date: '1999-08-20', gender: '男', job: 'リクルーティングアドバイザー', location: '五反田', employment_type: '正社員', hire_date: Dates.addDays(t, 2), pin: '3333', base_salary: 230000, commute_allowance: 10000, fixed_ot_pay: 35000, fixed_ot_hours: 20, social_insurance: true, employment_insurance: true, health_std: 280000, pension_std: 280000, tax_column: '甲', dependents: 0, resident_tax_monthly: 9800 },
+    { code: '1001', name: '山田 太郎（デモ）', name_kana: 'ヤマダ タロウ', worker_type: 'インターン（時給）', hourly_rate: 1300, weekly_days: 3, weekly_hours: 18, commute_per_day: 500,
+      birth_date: '2004-05-10', gender: '男', job: 'CAアシスタント', location: '五反田', employment_type: 'インターン', hire_date: '2025-04-01', pin: '1111',
+      social_insurance: false, employment_insurance: false, tax_column: '甲', dependents: 0 },
+    { code: '1002', name: '佐藤 花子（デモ）', name_kana: 'サトウ ハナコ', worker_type: '業務委託（時給）', hourly_rate: 2500, tax_mode: '外税', invoice_number: 'T0000000000000',
+      contractor_withholding: false, birth_date: '1992-04-10', gender: '女', job: 'キャリアアドバイザー（業務委託）', location: 'リモート', employment_type: '業務委託', hire_date: '2025-06-01', pin: '2222',
+      social_insurance: false, employment_insurance: false },
+    { code: '1003', name: '鈴木 一郎（デモ）', name_kana: 'スズキ イチロウ', worker_type: 'インターン（時給）', hourly_rate: 1250, weekly_days: 2, weekly_hours: 12, commute_per_day: 400,
+      birth_date: '2005-08-20', gender: '男', job: 'RAアシスタント', location: '赤坂', employment_type: 'インターン', hire_date: Dates.addDays(t, 2), pin: '3333',
+      social_insurance: false, employment_insurance: false, tax_column: '甲', dependents: 0 },
   ];
   demo.forEach(function (e) { append_('employees', e); });
   var rows = [];
@@ -1044,16 +1062,18 @@ function menuSeedDemo() {
       var wd = Dates.weekday(date);
       if (date >= t || wd === 0 || wd === 6) return;
       var i = Number(date.slice(8));
-      rows.push(['1001', demo[0].name, date, '09:00', i % 3 === 0 ? '21:30' : '20:00', 60, '', '五反田', '', false]);
-      rows.push(['1002', demo[1].name, date, '09:30', i % 4 === 0 ? '22:45' : '19:30', 60, '', i % 2 ? '赤坂' : 'リモート', '', false]);
+      // インターン：月・水・金の10時〜17時（たまに20時まで）
+      if (wd === 1 || wd === 3 || wd === 5) rows.push(['1001', demo[0].name, date, '10:00', i % 7 === 0 ? '20:00' : '17:00', 60, '', '五反田', '', false]);
+      // 業務委託：平日9時30分〜18時30分（リモート中心）
+      rows.push(['1002', demo[1].name, date, '09:30', i % 5 === 0 ? '20:00' : '18:30', 60, '', i % 3 ? 'リモート' : '赤坂', '', false]);
     });
   });
   var sh = sheet_('attendance');
   if (rows.length) sh.getRange(sh.getLastRow() + 1, 1, rows.length, rows[0].length).setValues(rows.map(function (r) { return r.map(function (v) { return typeof v === 'string' && v ? "'" + v : v; }); }));
-  append_('leaves', { code: '1002', name: demo[1].name, leave_date: ymPrev + '-15', days: 1, note: '私用' });
+  append_('leaves', { code: '1001', name: demo[0].name, leave_date: ymPrev + '-15', days: 1, note: '私用' });
   log_('デモデータ投入', '架空の従業員3名・2ヶ月分の勤怠');
   refreshAll_();
-  ui_alert_('デモデータ（架空の従業員3名・PIN 1111 / 2222 / 3333）を投入しました。\n「労務 → ① 給与を計算」で ' + ymPrev + ' を指定して試してください。');
+  ui_alert_('デモデータ（架空のインターン2名・業務委託1名、PIN 1111 / 2222 / 3333）を投入しました。\n「労務 → ① 給与を計算」で ' + ymPrev + ' を指定して試してください。');
 }
 
 function menuClearData() {

@@ -7,6 +7,7 @@ const { lookupHealth, healthGradeOf } = require('./standardRemuneration');
 
 function hireTasks(emp) {
   const d = emp.hire_date;
+  if (/業務委託/.test(emp.worker_type || '')) return contractorStartTasks(emp);
   const t = [
     { key: 'contract', title: '労働条件通知書の交付・雇用契約書の締結', due: d, category: '入社', basis: '労基法15条' },
     { key: 'docs', title: '入社書類の回収（扶養控除等申告書・マイナンバー・振込口座・年金手帳/基礎年金番号）', due: d, category: '入社', basis: '' },
@@ -22,6 +23,9 @@ function hireTasks(emp) {
   if (emp.employment_insurance) {
     t.push({ key: 'koyou_get', title: '雇用保険 被保険者資格取得届', due: nextMonth10th(d), category: '入社', basis: '入社月の翌月10日まで' });
   }
+  if (/インターン|時給/.test(emp.worker_type || '')) {
+    t.push({ key: 'student', title: '学生かどうか・週の労働時間の確認（昼間学生は原則として雇用保険の対象外。社会保険は週の労働時間・月額賃金などで判定）', due: d, category: '入社', basis: '雇用保険法6条・健康保険法3条' });
+  }
   t.push({ key: 'jumin', title: '住民税の特別徴収への切替確認（前職の給与所得者異動届出書）', due: addDays(d, 30), category: '入社', basis: '' });
   t.push({ key: 'prev_withholding', title: '前職の源泉徴収票の回収（年末調整用）', due: `${d.slice(0, 4)}-11-30`, category: '入社', basis: '中途入社の場合' });
   return t.map((x) => ({ ...x, source_key: `hire:${emp.id}:${x.key}` }));
@@ -29,6 +33,7 @@ function hireTasks(emp) {
 
 function leaveTasks(emp) {
   const d = emp.leave_date;
+  if (/業務委託/.test(emp.worker_type || '')) return contractorEndTasks(emp);
   const t = [
     { key: 'last_pay', title: '最終給与の計算（社会保険料の控除月・有給残日数の確認）', due: d, category: '退職', basis: '' },
     { key: 'card', title: '健康保険証（資格確認書）の回収', due: addDays(d, 5), category: '退職', basis: '' },
@@ -92,6 +97,27 @@ function santei(payrolls, year) {
   if (!valid.length) return { valid: 0, months };
   const avg = Math.floor(valid.reduce((s, r) => s + r.remuneration, 0) / valid.length);
   return { valid: valid.length, avg, ...lookupHealth(avg), months };
+}
+
+// 業務委託の開始・終了（労働者ではないため社会保険・雇用保険の手続きはない）
+function contractorStartTasks(emp) {
+  const d = emp.hire_date;
+  const t = [
+    { key: 'contract', title: '業務委託契約書の締結（業務内容・報酬単価・稼働時間の記録方法・支払条件）', due: d, category: '業務委託', basis: 'フリーランス・事業者間取引適正化等法（取引条件の明示）' },
+    { key: 'invoice', title: 'インボイス登録番号・振込口座・請求書の提出方法の確認', due: d, category: '業務委託', basis: '' },
+    { key: 'docs', title: '源泉徴収の要否の確認（業務内容が所得税法204条の報酬に当たるか）・マイナンバーの取得（支払調書用）', due: addDays(d, 30), category: '業務委託', basis: '所得税法204条' },
+  ];
+  return t.map((x) => ({ ...x, source_key: `hire:${emp.id}:${x.key}` }));
+}
+
+function contractorEndTasks(emp) {
+  const d = emp.leave_date;
+  const t = [
+    { key: 'last_pay', title: '最終の業務委託報酬の支払（請求書との照合）', due: d, category: '業務委託', basis: '' },
+    { key: 'return', title: '貸与物・アカウント権限の返却・停止', due: d, category: '業務委託', basis: '' },
+    { key: 'shiharai', title: '報酬の支払調書の作成（源泉徴収の対象・一定額以上の場合）', due: `${Number(d.slice(0, 4)) + 1}-01-31`, category: '業務委託', basis: '翌年1月31日まで' },
+  ];
+  return t.map((x) => ({ ...x, employee_id: emp.id, source_key: `leave:${emp.id}:${x.key}` }));
 }
 
 module.exports = { hireTasks, leaveTasks, annualTasks, checkGetsuhen, santei };
