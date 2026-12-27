@@ -140,7 +140,7 @@ function load({ now, email = '' } = {}) {
     Session: { getActiveUser: () => ({ getEmail: () => ctx.__email }), getEffectiveUser: () => ({ getEmail: () => 'owner@example.com' }) },
     CacheService: { getScriptCache: () => ({ get: (k) => (cache.has(k) ? cache.get(k) : null), put: (k, v) => cache.set(k, v), remove: (k) => cache.delete(k) }) },
     LockService: { getScriptLock: () => ({ waitLock: () => {}, releaseLock: () => {} }) },
-    PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => props.get(k) || null, setProperty: (k, v) => props.set(k, v) }) },
+    PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => props.get(k) || null, setProperty: (k, v) => props.set(k, v), deleteProperty: (k) => props.delete(k) }) },
     DriveApp: {
       createFolder: (n) => { const f = mkFolder(n); rec.root = f; return f; },
       getFolderById: (id) => { if (rec.root && rec.root.id === id) return rec.root; throw new Error('not found'); },

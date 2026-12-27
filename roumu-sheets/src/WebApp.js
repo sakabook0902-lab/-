@@ -37,6 +37,98 @@ function sessionInfo_(sess) {
   return { name: sess.name, code: sess.code || '', isAdmin: !!sess.isAdmin, isEmployee: !!sess.code, contractor: !!sess.contractor, via: sess.via };
 }
 
+// ---------- 従業員のパスワード・招待 ----------
+// パスワードはスクリプトプロパティに「ソルト:ハッシュ」で保存（スプレッドシートには残さない）
+var INVITE_HOURS = 72;
+
+function setPassword_(code, pw) {
+  var salt = Utilities.getUuid();
+  PropertiesService.getScriptProperties().setProperty('pw:' + code, salt + ':' + sha256_(salt + ':' + pw));
+}
+
+function hasPassword_(code) { return !!PropertiesService.getScriptProperties().getProperty('pw:' + code); }
+
+function checkPassword_(code, pw) {
+  var v = PropertiesService.getScriptProperties().getProperty('pw:' + code);
+  if (!v) return false;
+  var p = v.split(':');
+  return sha256_(p[0] + ':' + String(pw || '')) === p[1];
+}
+
+// メールアドレスまたは社員番号でログイン。5回失敗で15分ロック
+function loginEmployee_(id, secret) {
+  id = String(id || '').trim();
+  var key = 'fail:' + id.toLowerCase();
+  var cache = CacheService.getScriptCache();
+  var fails = Number(cache.get(key) || 0);
+  if (fails >= 5) throw new Error('続けて失敗したため、約15分間ログインできません。管理者に連絡してください');
+  var emp = employees_().filter(function (e) { return e.code === id || (e.email && e.email.toLowerCase() === id.toLowerCase()); })[0];
+  var ok = false, via = 'pin';
+  if (emp && hasPassword_(emp.code)) { ok = checkPassword_(emp.code, secret); via = 'password'; }
+  else if (emp && /^\d+$/.test(id)) ok = !!emp.pin && String(emp.pin) === String(secret || '').trim(); // パスワード未登録の人だけPINを使える
+  if (!ok) {
+    cache.put(key, String(fails + 1), 900);
+    throw new Error('メールアドレス（社員番号）またはパスワードが正しくありません');
+  }
+  cache.remove(key);
+  return { emp: emp, via: via };
+}
+
+function getInvite_(token) {
+  if (!/^[0-9a-f-]{36}$/.test(String(token || ''))) throw new Error('招待リンクが正しくありません');
+  var raw = PropertiesService.getScriptProperties().getProperty('invite:' + token);
+  if (!raw) throw new Error('この招待リンクは使用済みか、取り消されています。登録済みの場合はログインしてください');
+  var inv = JSON.parse(raw);
+  if (Date.now() > inv.exp) throw new Error('招待リンクの有効期限が切れています。管理者に再送を依頼してください');
+  inv.expLabel = Utilities.formatDate(new Date(inv.exp), 'Asia/Tokyo', 'yyyy-MM-dd HH:mm');
+  return inv;
+}
+
+function deleteInvite_(token, code) {
+  var props = PropertiesService.getScriptProperties();
+  props.deleteProperty('invite:' + token);
+  if (props.getProperty('inviteOf:' + code) === token) props.deleteProperty('inviteOf:' + code);
+}
+
+function accountStatus_(e) {
+  if (hasPassword_(e.code)) return '登録済み';
+  var props = PropertiesService.getScriptProperties();
+  var token = props.getProperty('inviteOf:' + e.code);
+  var raw = token ? props.getProperty('invite:' + token) : null;
+  if (raw && Date.now() <= JSON.parse(raw).exp) return '招待中';
+  return raw ? '招待期限切れ' : '未招待';
+}
+
+// 招待メールを送る（パスワードを忘れた人への再設定にも使う）
+function sendInvite_(e, sess) {
+  if (!e.email) throw new Error(e.name + 'さんのメールアドレスが未登録です（従業員の「Googleアカウント（メール）」欄）');
+  var url = '';
+  try { url = ScriptApp.getService().getUrl() || ''; } catch (x) { url = ''; }
+  if (!url) throw new Error('Webアプリが公開されていません（Apps Scriptの「デプロイ」から公開してください）');
+  var props = PropertiesService.getScriptProperties();
+  var old = props.getProperty('inviteOf:' + e.code);
+  if (old) props.deleteProperty('invite:' + old); // 古い招待リンクは無効にする
+  var token = Utilities.getUuid();
+  var exp = Date.now() + INVITE_HOURS * 3600 * 1000;
+  props.setProperty('invite:' + token, JSON.stringify({ code: e.code, email: e.email, exp: exp }));
+  props.setProperty('inviteOf:' + e.code, token);
+  var s = getSettings_();
+  var link = url + '?invite=' + token;
+  var reset = hasPassword_(e.code);
+  MailApp.sendEmail({
+    to: e.email,
+    subject: '【' + s.company_name + '】勤怠システムの' + (reset ? 'パスワード再設定' : 'アカウント登録') + 'のお願い',
+    body: e.name + ' さん\n\n' + s.company_name + 'の勤怠システム（打刻・勤怠・明細の確認）の' + (reset ? 'パスワード再設定' : 'アカウント登録') + 'をお願いします。\n\n' +
+      '1. 下のリンクを開いてください（有効期限：' + INVITE_HOURS + '時間・1回のみ）\n' + link + '\n\n' +
+      '2. ログインに使うメールアドレスとパスワード（8文字以上・英字と数字を含む）を設定してください。\n\n' +
+      '3. 登録後は、次のURLからメールアドレスとパスワードでログインして打刻できます。\n' + url + '\n' +
+      '   スマホのブラウザで開き、「ホーム画面に追加」しておくと便利です。\n\n' +
+      '心当たりがない場合や、リンクの期限が切れた場合は、総務までご連絡ください。\n\n' + s.company_name,
+  });
+  admLog_(sess, reset ? 'パスワード再設定メール送信' : '招待メール送信', e.name + '（' + e.email + '）');
+  return true;
+}
+
 function menuSetAdminPassword() {
   var ui = SpreadsheetApp.getUi();
   var r = ui.prompt('管理者パスワードを設定します（12文字以上推奨）。\nGoogleアカウントで管理画面に入れない場合に使います。', ui.ButtonSet.OK_CANCEL);
@@ -94,11 +186,39 @@ var AUTH_ACTIONS = {
     }
     return { company: s.company_name, needLogin: true, adminPasswordEnabled: !!PropertiesService.getScriptProperties().getProperty('adminPwHash') };
   },
+  // 従業員のログイン：メールアドレス（または社員番号）＋パスワード。パスワード未登録の人は社員番号＋PIN
   pin: function (d) {
-    var emp = authPunch_(d.code, d.pin);
+    var r = loginEmployee_(d.code, d.pin);
+    var emp = r.emp;
     if (emp.leave_date && emp.leave_date < today_()) throw new Error('退職済みのためログインできません');
-    var sess = { email: '', name: emp.name, code: emp.code, isAdmin: false, via: 'pin', contractor: Payroll.isContractor(emp) };
-    log_('ログイン（PIN）', emp.name);
+    var sess = { email: '', name: emp.name, code: emp.code, isAdmin: false, via: r.via, contractor: Payroll.isContractor(emp) };
+    log_(r.via === 'password' ? 'ログイン（パスワード）' : 'ログイン（PIN）', emp.name);
+    return { token: newSession_(sess), me: sessionInfo_(sess) };
+  },
+  // 招待メールのリンクを開いたとき：誰の招待かを返す
+  inviteInfo: function (d) {
+    var inv = getInvite_(d.token);
+    var e = employees_().filter(function (x) { return x.code === inv.code; })[0];
+    if (!e) throw new Error('招待が見つかりません。管理者に連絡してください');
+    return { company: getSettings_().company_name, name: e.name, email: e.email || inv.email || '', expires: inv.expLabel };
+  },
+  // 本人がメールアドレスとパスワードを登録する
+  register: function (d) {
+    var inv = getInvite_(d.token);
+    var emps = employees_();
+    var e = emps.filter(function (x) { return x.code === inv.code; })[0];
+    if (!e) throw new Error('招待が見つかりません。管理者に連絡してください');
+    var email = String(d.email || '').trim().toLowerCase();
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new Error('メールアドレスの形式が正しくありません');
+    if (emps.some(function (x) { return x.code !== e.code && String(x.email || '').toLowerCase() === email; })) throw new Error('このメールアドレスは別の人が登録しています');
+    var pw = String(d.password || '');
+    if (pw.length < 8 || !/[A-Za-z]/.test(pw) || !/[0-9]/.test(pw)) throw new Error('パスワードは8文字以上で、英字と数字を両方含めてください');
+    if (pw !== String(d.password2 || '')) throw new Error('確認用のパスワードが一致しません');
+    if (String(e.email || '').toLowerCase() !== email) update_('employees', e._row, { email: email });
+    setPassword_(e.code, pw);
+    deleteInvite_(d.token, e.code);
+    log_('アカウント登録（本人）', e.name + '：' + email);
+    var sess = { email: '', name: e.name, code: e.code, isAdmin: false, via: 'password', contractor: Payroll.isContractor(e) };
     return { token: newSession_(sess), me: sessionInfo_(sess) };
   },
   admin: function (d) {
@@ -231,7 +351,7 @@ function liveStatus_(emps) {
 
 function empPublic_(e, t) {
   var status = e.leave_date && e.leave_date < t ? '退職' : e.leave_date ? '退職予定' : e.hire_date > t ? '入社予定' : '在籍';
-  return { code: e.code, name: e.name, location: e.location, employment_type: e.employment_type, hire_date: e.hire_date, leave_date: e.leave_date, status: status,
+  return { code: e.code, name: e.name, location: e.location, employment_type: e.employment_type, hire_date: e.hire_date, leave_date: e.leave_date, status: status, account: accountStatus_(e),
     worker_type: e.worker_type, hourly_rate: e.hourly_rate,
     base_salary: e.base_salary, fixed_ot_pay: e.fixed_ot_pay, fixed_ot_hours: e.fixed_ot_hours, email: e.email };
 }
@@ -259,9 +379,28 @@ var ADM_ACTIONS = {
     var pays = read_('payroll').filter(function (p) { return p.code === e.code; }).map(function (p) { return { id: 'p:' + p._row, ym: p.ym, pay_ym: p.pay_ym, gross: p.gross, net: p.net, status: p.status }; }).reverse().slice(0, 12);
     var changes = read_('changes').filter(function (c) { return c.code === e.code; });
     delete e._row;
+    e.account = accountStatus_(e);
     return { emp: e, leave: { balance: l.balance, grants: l.grants, obligation: l.obligation, nextGrant: l.nextGrant, usages: usages }, tasks: tasks, pays: pays, changes: changes, cols: SHEETS.employees.cols };
   },
   employeeForm: function () { return { cols: SHEETS.employees.cols }; },
+  sendInvite: function (d, sess) {
+    var e = employees_().filter(function (x) { return x.code === d.code; })[0];
+    if (!e) throw new Error('従業員が見つかりません');
+    sendInvite_(e, sess);
+    return e.name + 'さん（' + e.email + '）に' + (hasPassword_(e.code) ? 'パスワード再設定' : '招待') + 'メールを送りました。リンクの有効期限は' + INVITE_HOURS + '時間です。';
+  },
+  // 在籍中でアカウント未登録の人に、まとめて招待メールを送る
+  sendInvites: function (d, sess) {
+    var t = today_();
+    var sent = [], skipped = [];
+    employees_().filter(function (e) { return !e.leave_date || e.leave_date >= t; }).forEach(function (e) {
+      if (hasPassword_(e.code)) return;
+      if (!e.email) { skipped.push(e.name + '（メール未登録）'); return; }
+      sendInvite_(e, sess);
+      sent.push(e.name);
+    });
+    return '招待メールを ' + sent.length + '名に送りました。' + (sent.length ? '\n' + sent.join('、') : '') + (skipped.length ? '\n送れなかった人：' + skipped.join('、') : '');
+  },
   saveEmployee: function (d, sess) {
     var v = {};
     SHEETS.employees.cols.forEach(function (c) { if (d.fields[c[0]] !== undefined) v[c[0]] = normalize_(c[2], d.fields[c[0]]); });

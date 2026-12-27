@@ -74,6 +74,7 @@
 <div id="modal"></div>
 <script>
 var S = { token: null, me: null, company: '', mode: 'me', view: '', params: {} };
+var INVITE_TOKEN = '';
 var WD = '日月火水木金土';
 
 function esc(t) { return String(t === null || t === undefined ? '' : t).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
@@ -129,6 +130,7 @@ function modal(html) { $('modal').innerHTML = html ? '<div class="modal" onclick
 
 // ---------- ログイン ----------
 function start() {
+  if (INVITE_TOKEN) return renderRegister();
   S.token = store('roumu_token');
   call('auth.init').then(function (r) {
     S.company = r.company;
@@ -146,7 +148,7 @@ function renderLogin(r, tab) {
     '<div class="tabs"><a class="' + (tab === 'emp' ? 'on' : '') + '" id="tEmp">従業員</a><a class="' + (tab === 'adm' ? 'on' : '') + '" id="tAdm">管理者</a></div>' +
     '<div id="flash" class="alert" style="display:none"></div>' +
     (tab === 'emp'
-      ? '<div class="form" style="grid-template-columns:1fr"><label>社員番号<input id="lCode" inputmode="numeric" autocomplete="username"></label><label>PIN<input id="lPin" type="password" inputmode="numeric" autocomplete="current-password"></label></div><p><button id="lBtn" style="width:100%">ログイン</button></p><p class="small muted">会社のGoogleアカウントでログインしている場合は自動でログインします。</p>'
+      ? '<div class="form" style="grid-template-columns:1fr"><label>メールアドレス（または社員番号）<input id="lCode" autocomplete="username" autocapitalize="off"></label><label>パスワード（または PIN）<input id="lPin" type="password" autocomplete="current-password"></label></div><p><button id="lBtn" style="width:100%">ログイン</button></p><p class="small muted">招待メールで登録したメールアドレスとパスワードでログインしてください。パスワードを忘れた場合は総務に連絡すると、再設定のメールが届きます。会社のGoogleアカウントでログインしている場合は自動でログインします。</p>'
       : '<div class="form" style="grid-template-columns:1fr"><label>管理者パスワード<input id="lPw" type="password" autocomplete="current-password"></label></div><p><button id="lBtn" style="width:100%">ログイン</button></p><p class="small muted">管理者に登録されたGoogleアカウントで開くと自動でログインします。' + (r && r.adminPasswordEnabled === false ? '（管理者パスワードは未設定です）' : '') + '</p>') +
     '</div>';
   $('tEmp').onclick = function () { renderLogin(r, 'emp'); };
@@ -317,8 +319,8 @@ var ADM = {
 
   employees: function () {
     return call('adm.employees').then(function (list) {
-      view('<div class="row between"><h1>従業員</h1><button onclick="go(\'employeeEdit\', {})">＋ 従業員を登録</button></div><div class="wrap"><table><tr><th>社員番号</th><th>氏名</th><th>区分</th><th>拠点</th><th>開始日</th><th class="n">時給・基本給</th><th>状態</th></tr>' +
-        list.map(function (e) { return '<tr><td>' + esc(e.code) + '</td><td><a onclick="go(\'employee\', {code:\'' + esc(e.code) + '\'})">' + esc(e.name) + '</a></td><td>' + esc(e.worker_type || e.employment_type) + '</td><td>' + esc(e.location) + '</td><td>' + esc(e.hire_date) + '</td><td class="n">' + (/時給/.test(e.worker_type || '') ? '時給 ' + yen(e.hourly_rate) + '円' : yen(e.base_salary) + '円') + '</td><td>' + badgeStatus(e.status === '在籍' ? '確定' : e.status).replace('確定', '在籍') + '</td></tr>'; }).join('') +
+      view('<div class="row between"><h1>従業員</h1><div class="row"><button class="sub" onclick="inviteAll()">未登録の人に招待メールを送る</button><button onclick="go(\'employeeEdit\', {})">＋ 従業員を登録</button></div></div><div class="wrap"><table><tr><th>社員番号</th><th>氏名</th><th>区分</th><th>拠点</th><th>開始日</th><th class="n">時給・基本給</th><th>状態</th><th>アカウント</th></tr>' +
+        list.map(function (e) { return '<tr><td>' + esc(e.code) + '</td><td><a onclick="go(\'employee\', {code:\'' + esc(e.code) + '\'})">' + esc(e.name) + '</a></td><td>' + esc(e.worker_type || e.employment_type) + '</td><td>' + esc(e.location) + '</td><td>' + esc(e.hire_date) + '</td><td class="n">' + (/時給/.test(e.worker_type || '') ? '時給 ' + yen(e.hourly_rate) + '円' : yen(e.base_salary) + '円') + '</td><td>' + badgeStatus(e.status === '在籍' ? '確定' : e.status).replace('確定', '在籍') + '</td><td><span class="badge ' + (e.account === '登録済み' ? 'ok' : e.account === '招待中' ? 'warn' : '') + '">' + esc(e.account) + '</span></td></tr>'; }).join('') +
         '</table></div><p class="small muted">登録すると入社手続きのタスクが自動で作られます。基本給などを変えると月額変更届の判定に使う「賃金変更履歴」に自動で記録されます。</p>');
     });
   },
@@ -326,6 +328,9 @@ var ADM = {
     return call('adm.employee', { code: p.code }).then(function (r) {
       var e = r.emp, l = r.leave, ob = l.obligation;
       view('<div class="row between"><h1>' + esc(e.name) + ' <span class="muted small">' + esc(e.code) + '</span></h1><div class="row"><button class="sub small" onclick="go(\'attendanceEmp\', {code:\'' + esc(e.code) + '\'})">勤怠を見る</button><button class="small" onclick="go(\'employeeEdit\', {code:\'' + esc(e.code) + '\'})">編集</button></div></div>' +
+        '<div class="panel"><div class="row between"><span><b>アカウント</b>：<span class="badge ' + (e.account === '登録済み' ? 'ok' : e.account === '招待中' ? 'warn' : '') + '">' + esc(e.account) + '</span>　<span class="small muted">' + esc(e.email || 'メールアドレス未登録') + '</span></span>' +
+          '<button class="small" onclick="invite(\'' + esc(e.code) + '\')">' + (e.account === '登録済み' ? 'パスワード再設定メールを送る' : '招待メールを送る') + '</button></div>' +
+          '<p class="small muted">招待メールのリンク（有効期限72時間・1回のみ）から、本人がログイン用のメールアドレスとパスワードを登録します。登録後は社員番号＋PINではログインできなくなります。</p></div>' +
         '<div class="grid2"><div class="panel"><h2>基本情報</h2><div class="kv"><div><span>雇用形態・拠点</span><span>' + esc(e.employment_type) + ' / ' + esc(e.location) + '</span></div><div><span>業務</span><span>' + esc(e.job) + '</span></div><div><span>入社日</span><span>' + esc(e.hire_date) + '</span></div><div><span>生年月日</span><span>' + esc(e.birth_date) + '</span></div><div><span>Googleアカウント</span><span>' + esc(e.email || '未登録') + '</span></div><div><span>退職日</span><span>' + esc(e.leave_date || '-') + ' ' + esc(e.leave_reason) + '</span></div></div></div>' +
         (/業務委託/.test(e.worker_type || '')
           ? '<div class="panel"><h2>報酬（業務委託）</h2><div class="kv"><div><span>区分</span><span>' + esc(e.worker_type) + '</span></div><div><span>時給（報酬単価）</span><span>' + yen(e.hourly_rate) + '円</span></div><div><span>消費税の扱い</span><span>' + esc(e.tax_mode || '外税') + '</span></div><div><span>インボイス登録番号</span><span>' + esc(e.invoice_number || '未登録') + '</span></div><div><span>報酬の源泉徴収</span><span>' + (e.contractor_withholding ? 'あり（10.21%）' : 'なし') + '</span></div>'
@@ -491,6 +496,40 @@ function startLiveRefresh() {
     if (S.mode !== 'adm' || S.view !== 'dashboard' || $('modal').innerHTML) return clearInterval(liveTimer);
     call('adm.dashboard').then(function (r) { var el = document.querySelector('#view .live-anchor'); if (S.view === 'dashboard') { var box = $('liveBox'); if (box) box.innerHTML = liveHtml(r); } }).catch(function () {});
   }, 60000);
+}
+
+// ---------- 招待・本人登録 ----------
+function invite(code) {
+  if (!confirm('この人の登録メールアドレスに、招待（パスワード設定）メールを送ります。よろしいですか？')) return;
+  call('adm.sendInvite', { code: code }).then(function (msg) { go('employee', { code: code }, msg); }).catch(fail);
+}
+function inviteAll() {
+  if (!confirm('在籍中でアカウント未登録の全員に、招待メールを送ります。よろしいですか？')) return;
+  call('adm.sendInvites', {}).then(function (msg) { go('employees', {}, msg); }).catch(fail);
+}
+function renderRegister() {
+  $('header').style.display = 'none';
+  call('auth.inviteInfo', { token: INVITE_TOKEN }).then(function (r) {
+    S.company = r.company;
+    $('main').innerHTML = '<div class="login panel"><h1>' + esc(r.company) + '</h1><h2>アカウント登録</h2>' +
+      '<p>' + esc(r.name) + ' さん、ログインに使うメールアドレスとパスワードを設定してください。</p>' +
+      '<div id="flash" class="alert" style="display:none"></div>' +
+      '<div class="form" style="grid-template-columns:1fr"><label>メールアドレス<input id="rEmail" type="email" autocomplete="username" value="' + esc(r.email) + '"></label>' +
+      '<label>パスワード（8文字以上・英字と数字を含む）<input id="rPw" type="password" autocomplete="new-password"></label>' +
+      '<label>パスワード（確認のためもう一度）<input id="rPw2" type="password" autocomplete="new-password"></label></div>' +
+      '<p><button id="rBtn" style="width:100%">登録してログイン</button></p><p class="small muted">このリンクの有効期限：' + esc(r.expires) + '（1回のみ使えます）</p></div>';
+    $('rBtn').onclick = function () {
+      call('auth.register', { token: INVITE_TOKEN, email: val('rEmail'), password: $('rPw').value, password2: $('rPw2').value }).then(function (x) {
+        INVITE_TOKEN = '';
+        loggedIn(x.token, x.me);
+        setTimeout(function () { flash('登録しました。次回からは、このメールアドレスとパスワードでログインできます。'); }, 800);
+      }).catch(fail);
+    };
+  }).catch(function (e) {
+    INVITE_TOKEN = '';
+    renderLogin({});
+    flash(e.message, 'err');
+  });
 }
 
 // ---------- 管理画面の操作 ----------

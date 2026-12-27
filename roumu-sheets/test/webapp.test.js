@@ -308,3 +308,53 @@ test('時給のインターン・業務委託：自動計算・支払明細・�
   const lv = ok(x.ctx.api({ token: t, action: 'adm.employee', data: { code: '1001' } })).leave;
   assert.deepStrictEqual(JSON.parse(JSON.stringify(lv.grants.map((g) => g.days))), [5, 6]);
 });
+
+test('招待メール：本人がメールアドレスとパスワードを登録し、以後はパスワードでログイン', () => {
+  const x = env('');
+  const adm = adminToken(x);
+  x.ctx.__email = '';
+  // メール未登録の人には送れない
+  const bad = x.api(adm, 'adm.sendInvite', { code: '1003' });
+  assert.ok(!bad.ok);
+  // メール登録して招待
+  const e = x.ok(x.api(adm, 'adm.employee', { code: '1001' })).emp;
+  assert.equal(e.account, '未招待');
+  const emps = x.ctx.read_('employees');
+  x.ctx.update_('employees', emps.find((r) => r.code === '1001')._row, { email: 'yamada@example.com' });
+  x.ok(x.api(adm, 'adm.sendInvite', { code: '1001' }));
+  const mail = x.rec.mails[x.rec.mails.length - 1][0];
+  assert.equal(mail.to, 'yamada@example.com');
+  const token = /invite=([0-9a-f-]{36})/.exec(mail.body)[1];
+  assert.equal(x.ok(x.api(adm, 'adm.employee', { code: '1001' })).emp.account, '招待中');
+  // 招待画面
+  const info = x.ok(x.api(null, 'auth.inviteInfo', { token }));
+  assert.equal(info.email, 'yamada@example.com');
+  // 弱いパスワード・不一致は拒否
+  assert.ok(!x.api(null, 'auth.register', { token, email: 'yamada2@example.com', password: 'short1', password2: 'short1' }).ok);
+  assert.ok(!x.api(null, 'auth.register', { token, email: 'yamada2@example.com', password: 'abcdefg123', password2: 'abcdefg124' }).ok);
+  const r = x.ok(x.api(null, 'auth.register', { token, email: 'Yamada2@example.com', password: 'abcdefg123', password2: 'abcdefg123' }));
+  assert.ok(r.token);
+  // リンクは1回のみ
+  assert.ok(!x.api(null, 'auth.inviteInfo', { token }).ok);
+  // メールアドレスが更新され、パスワードはシートに残らない
+  const row = x.ctx.read_('employees').find((r) => r.code === '1001');
+  assert.equal(row.email, 'yamada2@example.com');
+  assert.ok(!JSON.stringify(x.ctx.read_('employees')).includes('abcdefg123'));
+  // メール＋パスワードでログイン、PINは使えない、間違いは拒否
+  assert.ok(x.ok(x.api(null, 'auth.pin', { code: 'yamada2@example.com', pin: 'abcdefg123' })).token);
+  assert.ok(!x.api(null, 'auth.pin', { code: '1001', pin: String(row.pin) }).ok);
+  assert.ok(!x.api(null, 'auth.pin', { code: 'yamada2@example.com', pin: 'wrong12345' }).ok);
+  assert.equal(x.ok(x.api(adm, 'adm.employee', { code: '1001' })).emp.account, '登録済み');
+  // 再設定メール：古いパスワードは新しい登録まで有効、再登録後は新しいパスワード
+  x.ok(x.api(adm, 'adm.sendInvite', { code: '1001' }));
+  const t2 = /invite=([0-9a-f-]{36})/.exec(x.rec.mails[x.rec.mails.length - 1][0].body)[1];
+  x.ok(x.api(null, 'auth.register', { token: t2, email: 'yamada2@example.com', password: 'newpass9999', password2: 'newpass9999' }));
+  assert.ok(x.ok(x.api(null, 'auth.pin', { code: '1001', pin: 'newpass9999' })).token);
+  // 一括招待：メール未登録の人は送れなかった人として返す
+  const msg = x.ok(x.api(adm, 'adm.sendInvites', {}));
+  assert.match(msg, /送れなかった人/);
+  // doGet は招待トークンを画面に渡す
+  const html = x.ctx.doGet({ parameter: { invite: t2 } }).html;
+  assert.ok(html.includes("var INVITE_TOKEN = '" + t2 + "';"));
+  assert.ok(x.ctx.doGet({ parameter: { invite: '<script>' } }).html.includes("var INVITE_TOKEN = '';"));
+});

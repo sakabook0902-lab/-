@@ -400,8 +400,10 @@ function payYmOf_(ym, s) { return Dates.ymAdd(ym, Number(s.pay_month_offset || 0
 // ============================================================
 // 打刻Webアプリ
 // ============================================================
-function doGet() {
-  return HtmlService.createHtmlOutput(HTML_APP)
+function doGet(e) {
+  // 招待メールのリンク（?invite=トークン）から開いた場合は、登録画面を表示する
+  var invite = e && e.parameter && /^[0-9a-f-]{36}$/.test(String(e.parameter.invite || '')) ? String(e.parameter.invite) : '';
+  return HtmlService.createHtmlOutput(HTML_APP.replace("var INVITE_TOKEN = '';", "var INVITE_TOKEN = '" + invite + "';"))
     .setTitle(getSettings_().company_name + ' 勤怠・給与')
     .addMetaTag('viewport', 'width=device-width, initial-scale=1')
     .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.DEFAULT);
