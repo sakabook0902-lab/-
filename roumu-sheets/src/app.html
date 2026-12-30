@@ -99,7 +99,7 @@ function call(action, data) {
   });
 }
 
-function flash(msg, type) { var el = $('flash'); if (el) { el.className = 'alert ' + (type || 'ok'); el.textContent = msg; el.style.display = 'block'; window.scrollTo(0, 0); } else alert(msg); }
+function flash(msg, type) { var el = $('flash'); if (el) { el.className = 'alert ' + (type || 'ok'); el.textContent = msg; el.style.whiteSpace = 'pre-line'; el.style.display = 'block'; window.scrollTo(0, 0); } else alert(msg); }
 function fail(e) { flash(e.message || String(e), 'err'); }
 
 // ---------- 画面切替 ----------
@@ -265,7 +265,7 @@ function punch(action) {
 // ============================================================
 var EMP_GROUPS = [
   ['基本情報', ['code', 'name', 'name_kana', 'email', 'birth_date', 'gender', 'address', 'job', 'location', 'employment_type', 'hire_date', 'pin']],
-  ['区分・時給', ['worker_type', 'hourly_rate', 'weekly_days', 'weekly_hours', 'commute_per_day']],
+  ['区分・時給', ['worker_type', 'on_leave', 'hourly_rate', 'weekly_days', 'weekly_hours', 'commute_per_day']],
   ['業務委託の報酬（区分が業務委託の場合）', ['tax_mode', 'invoice_number', 'contractor_withholding']],
   ['給与（区分が社員・月給の場合）', ['base_salary', 'position_allowance', 'commute_allowance', 'fixed_ot_pay', 'fixed_ot_hours']],
   ['社会保険・税（雇用している人）', ['social_insurance', 'employment_insurance', 'health_std', 'pension_std', 'insured_number', 'koyou_number', 'tax_column', 'dependents', 'resident_tax_june', 'resident_tax_monthly', 'slip_consent']],
@@ -319,9 +319,9 @@ var ADM = {
 
   employees: function () {
     return call('adm.employees').then(function (list) {
-      view('<div class="row between"><h1>従業員</h1><div class="row"><button class="sub" onclick="inviteAll()">未登録の人に招待メールを送る</button><button onclick="go(\'employeeEdit\', {})">＋ 従業員を登録</button></div></div><div class="wrap"><table><tr><th>社員番号</th><th>氏名</th><th>区分</th><th>拠点</th><th>開始日</th><th class="n">時給・基本給</th><th>状態</th><th>アカウント</th></tr>' +
+      view('<div class="row between"><h1>従業員</h1><div class="row"><button class="sub" onclick="syncRoster()">社員名簿から取り込む</button><button class="sub" onclick="inviteAll()">未登録の人に招待メールを送る</button><button onclick="go(\'employeeEdit\', {})">＋ 従業員を登録</button></div></div><div class="wrap"><table><tr><th>社員番号</th><th>氏名</th><th>区分</th><th>拠点</th><th>開始日</th><th class="n">時給・基本給</th><th>状態</th><th>アカウント</th></tr>' +
         list.map(function (e) { return '<tr><td>' + esc(e.code) + '</td><td><a onclick="go(\'employee\', {code:\'' + esc(e.code) + '\'})">' + esc(e.name) + '</a></td><td>' + esc(e.worker_type || e.employment_type) + '</td><td>' + esc(e.location) + '</td><td>' + esc(e.hire_date) + '</td><td class="n">' + (/時給/.test(e.worker_type || '') ? '時給 ' + yen(e.hourly_rate) + '円' : yen(e.base_salary) + '円') + '</td><td>' + badgeStatus(e.status === '在籍' ? '確定' : e.status).replace('確定', '在籍') + '</td><td><span class="badge ' + (e.account === '登録済み' ? 'ok' : e.account === '招待中' ? 'warn' : '') + '">' + esc(e.account) + '</span></td></tr>'; }).join('') +
-        '</table></div><p class="small muted">登録すると入社手続きのタスクが自動で作られます。基本給などを変えると月額変更届の判定に使う「賃金変更履歴」に自動で記録されます。</p>');
+        '</table></div><p class="small muted">このシステムの対象は、社員名簿の役割が「インターン」「業務委託」の人です。設定に社員名簿のURLを入れると、「社員名簿から取り込む」と毎朝の自動処理で、氏名・メール・入社日・退職日・休職が反映されます（時給はこの画面で入力）。登録すると入社手続きのタスクが自動で作られます。基本給などを変えると月額変更届の判定に使う「賃金変更履歴」に自動で記録されます。</p>');
     });
   },
   employee: function (p) {
@@ -502,6 +502,9 @@ function startLiveRefresh() {
 function invite(code) {
   if (!confirm('この人の登録メールアドレスに、招待（パスワード設定）メールを送ります。よろしいですか？')) return;
   call('adm.sendInvite', { code: code }).then(function (msg) { go('employee', { code: code }, msg); }).catch(fail);
+}
+function syncRoster() {
+  call('adm.syncRoster', {}).then(function (msg) { go('employees', {}, msg); }).catch(fail);
 }
 function inviteAll() {
   if (!confirm('在籍中でアカウント未登録の全員に、招待メールを送ります。よろしいですか？')) return;

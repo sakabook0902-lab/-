@@ -358,3 +358,68 @@ test('招待メール：本人がメールアドレスとパスワードを登�
   assert.ok(html.includes("var INVITE_TOKEN = '" + t2 + "';"));
   assert.ok(x.ctx.doGet({ parameter: { invite: '<script>' } }).html.includes("var INVITE_TOKEN = '';"));
 });
+
+test('社員名簿から取り込み：インターン・業務委託だけを反映（追加・退職・休職・メール変更）', () => {
+  const { Spreadsheet } = require('./gas-mock.js');
+  const x = env('');
+  const adm = adminToken(x);
+  const book = new Spreadsheet();
+  const sh = book.insertSheet('社員名簿');
+  const head = ['呼び名', '氏名', '役割', '状態', 'メール', '入社日', '退職日'];
+  const rows = [
+    ['A', '正社員 一郎', 'CA', '勤務中', 'ca@example.com', new Date('2026-10-01T00:00:00+09:00'), ''],
+    ['B', '学生 花子', 'インターン', '勤務中', 'intern@example.com', new Date('2026-05-20T00:00:00+09:00'), ''],
+    ['C', '学生 休子', 'インターン', '休職中', 'kyu@example.com', new Date('2026-05-18T00:00:00+09:00'), ''],
+    ['D', '委託 太郎', '業務委託', '勤務中', 'itaku@example.com', '', ''],
+    ['E', '委託 退子', '業務委託', '退職', 'taishoku@example.com', new Date('2026-06-12T00:00:00+09:00'), ''],
+    ['F', '委託 新子', '業務委託', '入社前', 'shin@example.com', new Date('2026-11-20T00:00:00+09:00'), ''],
+  ];
+  sh.getRange(1, 1, rows.length + 1, head.length).setValues([head, ...rows]);
+  x.rec.books['https://docs.google.com/spreadsheets/d/ROSTER/edit'] = book;
+  // URL未設定はエラー
+  assert.ok(!x.api(adm, 'adm.syncRoster', {}).ok);
+  const set = x.ss.getSheetByName('設定');
+  const vals = set.getDataRange().getValues();
+  const i = vals.findIndex((r) => r[0] === 'roster_url');
+  assert.ok(i > 0, '設定に roster_url がある');
+  set.getRange(i + 1, 3).setValue('https://docs.google.com/spreadsheets/d/ROSTER/edit');
+  const msg = x.ok(x.api(adm, 'adm.syncRoster', {}));
+  assert.match(msg, /追加：学生 花子/);
+  assert.ok(!msg.includes('正社員'));
+  assert.ok(!msg.includes('委託 退子')); // 未登録の退職者は取り込まない
+  let emps = x.ctx.read_('employees');
+  const hana = emps.find((e) => e.name === '学生 花子');
+  assert.equal(hana.worker_type, 'インターン（時給）');
+  assert.equal(hana.hire_date, '2026-05-20');
+  assert.match(String(hana.pin), /^\d{6}$/);
+  assert.equal(emps.find((e) => e.name === '委託 太郎').worker_type, '業務委託（時給）');
+  assert.equal(emps.find((e) => e.name === '学生 休子').on_leave, true);
+  assert.match(msg, /委託 太郎さん：名簿の入社日が空/);
+  // 業務委託の開始タスクが作られる
+  assert.ok(x.ctx.read_('tasks').some((t) => t.name === '委託 新子' && /業務委託契約書/.test(t.title)));
+  // 2回目は変更なし
+  assert.match(x.ok(x.api(adm, 'adm.syncRoster', {})), /変更はありません/);
+  // 名簿で退職（退職日なし）・メール変更・復帰
+  sh.getRange(3, 4).setValue('退職');
+  sh.getRange(5, 5).setValue('new-itaku@example.com');
+  sh.getRange(4, 4).setValue('勤務中');
+  const msg2 = x.ok(x.api(adm, 'adm.syncRoster', {}));
+  assert.match(msg2, /学生 花子（退職日/);
+  assert.match(msg2, /退職日が空のため/);
+  emps = x.ctx.read_('employees');
+  assert.ok(emps.find((e) => e.name === '学生 花子').leave_date);
+  assert.equal(emps.find((e) => e.name === '学生 休子').on_leave, false);
+  // 名前一致でメール更新（同じ人として扱う）
+  assert.equal(emps.filter((e) => e.name === '委託 太郎').length, 1);
+  assert.equal(emps.find((e) => e.name === '委託 太郎').email, 'new-itaku@example.com');
+  // 勤務状況：休職中の表示
+  sh.getRange(4, 4).setValue('休職中');
+  x.ok(x.api(adm, 'adm.syncRoster', {}));
+  const live = x.ok(x.api(adm, 'adm.dashboard', {})).live;
+  assert.equal(live.find((p) => p.name === '学生 休子').state, '休職中');
+  // 入社日が空の人も在籍として扱う（勤務状況・詳細画面・給与計算）
+  assert.ok(live.some((p) => p.name === '委託 太郎'));
+  const taro = x.ctx.read_('employees').find((e) => e.name === '委託 太郎');
+  x.ok(x.api(adm, 'adm.employee', { code: taro.code }));
+  assert.ok(x.ok(x.api(adm, 'adm.payroll', { ym: '2026-11' })).rows.some((r) => r.name === '委託 太郎'));
+});

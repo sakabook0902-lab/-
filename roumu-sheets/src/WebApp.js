@@ -336,6 +336,7 @@ function liveStatus_(emps) {
       liveMin = Math.max(0, nowMin - start - brk);
       state = open.break_start ? '休憩中' : '勤務中';
     } else if (today && today.clock_out) state = '退勤済み';
+    else if (e.on_leave) state = '休職中';
     var done = function (from, to) {
       return mine.filter(function (r) { return r.work_date >= from && r.work_date <= to && r.clock_in && r.clock_out; })
         .reduce(function (sum, r) { return sum + Att.calcDay(r, s).worked; }, 0);
@@ -350,7 +351,7 @@ function liveStatus_(emps) {
 }
 
 function empPublic_(e, t) {
-  var status = e.leave_date && e.leave_date < t ? '退職' : e.leave_date ? '退職予定' : e.hire_date > t ? '入社予定' : '在籍';
+  var status = e.leave_date && e.leave_date < t ? '退職' : e.leave_date ? '退職予定' : e.hire_date > t ? '入社予定' : e.on_leave ? '休職中' : '在籍';
   return { code: e.code, name: e.name, location: e.location, employment_type: e.employment_type, hire_date: e.hire_date, leave_date: e.leave_date, status: status, account: accountStatus_(e),
     worker_type: e.worker_type, hourly_rate: e.hourly_rate,
     base_salary: e.base_salary, fixed_ot_pay: e.fixed_ot_pay, fixed_ot_hours: e.fixed_ot_hours, email: e.email };
@@ -362,7 +363,7 @@ var ADM_ACTIONS = {
   dashboard: function () {
     var a = collectAlerts_();
     var t = today_();
-    var emps = activeEmployees_(t.slice(0, 7)).filter(function (e) { return (!e.leave_date || e.leave_date >= t) && e.hire_date <= t; });
+    var emps = activeEmployees_(t.slice(0, 7)).filter(function (e) { return (!e.leave_date || e.leave_date >= t) && (!e.hire_date || e.hire_date <= t); });
     a.tasks.forEach(function (x) { x.filing = filingForTask_(x.key); });
     return { today: t, now: Dates.nowJst().time, alerts: a, live: liveStatus_(emps) };
   },
@@ -383,6 +384,7 @@ var ADM_ACTIONS = {
     return { emp: e, leave: { balance: l.balance, grants: l.grants, obligation: l.obligation, nextGrant: l.nextGrant, usages: usages }, tasks: tasks, pays: pays, changes: changes, cols: SHEETS.employees.cols };
   },
   employeeForm: function () { return { cols: SHEETS.employees.cols }; },
+  syncRoster: function (d, sess) { return syncRoster_(sess).summary; },
   sendInvite: function (d, sess) {
     var e = employees_().filter(function (x) { return x.code === d.code; })[0];
     if (!e) throw new Error('従業員が見つかりません');

@@ -98,7 +98,7 @@ function formatDate(d, tz, fmt) {
 
 function load({ now, email = '' } = {}) {
   const ss = new Spreadsheet();
-  const rec = { alerts: [], prompts: [], mails: [], fetches: [], files: [] };
+  const rec = { alerts: [], prompts: [], books: {}, mails: [], fetches: [], files: [] };
   const cache = new Map();
   const props = new Map();
   let fileSeq = 0;
@@ -129,7 +129,7 @@ function load({ now, email = '' } = {}) {
   const dv = { requireValueInList: () => dv, build: () => ({}) };
   const ctx = {
     console,
-    SpreadsheetApp: { getActiveSpreadsheet: () => ss, getUi: () => ui, ProtectionType: { SHEET: 'SHEET' }, newDataValidation: () => dv },
+    SpreadsheetApp: { getActiveSpreadsheet: () => ss, openByUrl: (u) => { if (!rec.books[u]) throw new Error('not found'); return rec.books[u]; }, openById: (u) => rec.books[u], getUi: () => ui, ProtectionType: { SHEET: 'SHEET' }, newDataValidation: () => dv },
     Utilities: {
       formatDate,
       newBlob: (content, type, name) => { const b = { content, type, name, getAs: () => b, setName: (n) => { b.name = n; return b; }, getName: () => b.name, setDataFromString: (t, cs) => { b.content = t; b.charset = cs; return b; } }; return b; },
@@ -167,4 +167,4 @@ function load({ now, email = '' } = {}) {
   return { ctx, ss, rec };
 }
 
-module.exports = { load };
+module.exports = { Spreadsheet, load };

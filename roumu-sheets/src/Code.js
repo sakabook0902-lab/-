@@ -25,7 +25,7 @@ var SHEETS = {
     name: '従業員', color: '#2563eb',
     cols: [
       ['code', '社員番号', 'text'], ['name', '氏名', 'text'], ['name_kana', 'フリガナ', 'text'], ['email', 'Googleアカウント（メール）', 'text'],
-      ['worker_type', '区分', 'text'], ['hourly_rate', '時給（報酬単価）', 'num'], ['weekly_days', '週の所定労働日数', 'num'], ['commute_per_day', '交通費（1日あたり）', 'num'],
+      ['worker_type', '区分', 'text'], ['on_leave', '休職中', 'bool'], ['hourly_rate', '時給（報酬単価）', 'num'], ['weekly_days', '週の所定労働日数', 'num'], ['commute_per_day', '交通費（1日あたり）', 'num'],
       ['tax_mode', '消費税の扱い（外税/内税/免税）', 'text'], ['invoice_number', 'インボイス登録番号', 'text'], ['contractor_withholding', '報酬の源泉徴収あり', 'bool'],
       ['birth_date', '生年月日', 'date'], ['gender', '性別', 'text'], ['address', '住所', 'text'], ['job', '従事する業務', 'text'],
       ['location', '拠点', 'text'], ['employment_type', '雇用形態', 'text'], ['hire_date', '入社日', 'date'], ['leave_date', '退職日', 'date'],
@@ -118,6 +118,9 @@ var SHEETS = {
 // ---------- 設定項目 ----------
 var SETTING_DEFS = [
   ['company_name', '会社名', '株式会社ニジ看護転職', ''],
+  ['roster_url', '社員名簿（スプレッドシートのURL）', '', '入退職を管理している社員名簿のURL。毎朝と「社員名簿から取り込む」で、対象の役割の人を従業員に反映します'],
+  ['roster_sheet', '社員名簿のシート名', '社員名簿', ''],
+  ['roster_roles', '取り込む役割（カンマ区切り）', 'インターン,業務委託', '名簿の「役割」がこれに当たる人だけをこのシステムで管理します'],
   ['min_wage', '【要確認】最低賃金（時給・円）', '1226', '東京都 令和7年10月〜の額。改定（毎年10月頃）のたびに更新。下回る時給があれば給与計算で警告'],
   ['pay_month_offset', '支給月（勤怠月の何ヶ月後）', '1', '末締め翌月払いなら1、当月払いなら0'],
   ['pay_day', '給与支給日', '25', ''],
@@ -368,7 +371,7 @@ function activeEmployees_(ym) {
   var start = ym + '-01';
   var end = ym + '-' + pad2_(Dates.daysInMonth(ym));
   return employees_().filter(function (e) {
-    return e.hire_date && e.hire_date <= end && (!e.leave_date || e.leave_date >= start);
+    return (!e.hire_date || e.hire_date <= end) && (!e.leave_date || e.leave_date >= start); // 入社日が未確認（空）の人も在籍として扱う
   });
 }
 
@@ -390,6 +393,7 @@ function alerts36_(code, ym, s, allRecs) {
 }
 
 function leaveOf_(emp, allLeaves) {
+  if (!emp.hire_date) return { grants: [], balance: 0, obligation: null, unassigned: [], nextGrant: null }; // 入社日が未確認
   var usages = (allLeaves || read_('leaves')).filter(function (l) { return l.code === emp.code && l.leave_date; })
     .map(function (l) { return { leave_date: l.leave_date, days: l.days || 1 }; });
   return Leave.leaveStatus(emp.hire_date, usages, today_(), { weeklyDays: emp.weekly_days, weeklyHours: emp.weekly_hours });
@@ -795,7 +799,7 @@ function refreshTasks_() {
   var t = today_();
   var list = [];
   employees_().forEach(function (e) {
-    var emp = { id: e.code, hire_date: e.hire_date, leave_date: e.leave_date, social_insurance: e.social_insurance, employment_insurance: e.employment_insurance, dependents: e.dependents };
+    var emp = { id: e.code, worker_type: e.worker_type, hire_date: e.hire_date, leave_date: e.leave_date, social_insurance: e.social_insurance, employment_insurance: e.employment_insurance, dependents: e.dependents };
     // 入社手続き：入社日が60日前以降の人のみ（既存社員の過去分を大量に作らないため）
     if (e.hire_date && e.hire_date >= Dates.addDays(t, -60)) {
       Proc.hireTasks(emp).forEach(function (x) { list.push({ key: x.source_key, category: x.category, title: x.title, due: x.due, basis: x.basis, name: e.name }); });
@@ -932,13 +936,87 @@ function sendNotify_(text, force) {
 
 // 毎朝の自動実行（トリガーから呼ばれる）
 function dailyJob() {
+  var roster = '';
+  try { if (getSettings_().roster_url) roster = syncRoster_(null).summary; } catch (x) { roster = '社員名簿の取り込みに失敗しました：' + x.message; }
   var thisYm = today_().slice(0, 7);
   autoRecalc_(null, Dates.ymAdd(thisYm, -1));
   autoRecalc_(null, thisYm);
   var r = refreshAll_();
   var text = notifyText_(r.alerts);
   if (r.changes.length) text = '■ 固定的賃金の変更を検知（初回支給月を確認してください）\n・' + r.changes.join('\n・') + (text ? '\n' + text : '');
+  if (roster && !/変更はありません/.test(roster)) text = '■ 社員名簿の取り込み\n' + roster + (text ? '\n' + text : '');
   sendNotify_(text, false);
+}
+
+// ============================================================
+// 社員名簿（入退職の管理表）からの取り込み
+// 名簿の「役割」が対象（インターン・業務委託）の人だけを従業員シートに反映する。
+// 反映するのは 氏名・メール・入社日・退職日・休職 だけ。時給などはこのシステムで入力する
+// ============================================================
+function syncRoster_(sess) {
+  var s = getSettings_();
+  var url = String(s.roster_url || '').trim();
+  if (!url) throw new Error('設定の「社員名簿（スプレッドシートのURL）」が未入力です');
+  var book = /^https?:/.test(url) ? SpreadsheetApp.openByUrl(url) : SpreadsheetApp.openById(url);
+  var sh = book.getSheetByName(s.roster_sheet || '社員名簿');
+  if (!sh) throw new Error('社員名簿に「' + (s.roster_sheet || '社員名簿') + '」シートが見つかりません');
+  var values = sh.getDataRange().getValues();
+  var head = values[0].map(function (h) { return String(h || '').trim(); });
+  var col = function (name) { return head.indexOf(name); };
+  var need = { name: col('氏名'), role: col('役割'), state: col('状態'), email: col('メール'), hire: col('入社日'), leave: col('退職日') };
+  ['name', 'role', 'state'].forEach(function (k) { if (need[k] < 0) throw new Error('社員名簿に「' + { name: '氏名', role: '役割', state: '状態' }[k] + '」の列がありません'); });
+  var roles = String(s.roster_roles || 'インターン,業務委託').split(/[,、，]/).map(function (x) { return x.trim(); }).filter(String);
+  var get = function (r, k) { return need[k] < 0 ? '' : r[need[k]]; };
+  var t = today_();
+  var emps = employees_();
+  var maxCode = emps.reduce(function (m, e) { return /^\d+$/.test(e.code) ? Math.max(m, Number(e.code)) : m; }, 1000);
+  var added = [], updated = [], notes = [];
+  values.slice(1).forEach(function (r) {
+    var name = String(get(r, 'name') || '').trim();
+    var role = String(get(r, 'role') || '').trim();
+    if (!name || roles.indexOf(role) < 0) return;
+    var state = String(get(r, 'state') || '').trim();
+    var email = String(get(r, 'email') || '').trim().toLowerCase();
+    var hire = normalize_('date', get(r, 'hire')) || '';
+    var leave = normalize_('date', get(r, 'leave')) || '';
+    var e = emps.filter(function (x) { return email && String(x.email || '').toLowerCase() === email; })[0] || emps.filter(function (x) { return x.name === name; })[0];
+    if (state === '退職' && !leave) {
+      if (!e) return; // システムに未登録の退職者は取り込まない
+      leave = e.leave_date || Dates.addDays(t, -1);
+      if (!e.leave_date) notes.push(name + 'さん：名簿の退職日が空のため、退職日を' + leave + 'にしました。正しい日に直してください');
+    }
+    var v = { name: name, on_leave: state === '休職中' };
+    if (email) v.email = email;
+    if (hire) v.hire_date = hire;
+    if (leave) v.leave_date = leave;
+    if (!e) {
+      if (state === '退職') return;
+      maxCode++;
+      v.code = String(maxCode);
+      v.worker_type = /業務委託/.test(role) ? '業務委託（時給）' : 'インターン（時給）';
+      v.employment_type = role;
+      v.pin = String(100000 + Math.floor(Math.random() * 900000));
+      v.tax_column = /業務委託/.test(role) ? '' : '甲';
+      if (/業務委託/.test(role)) v.tax_mode = '外税';
+      append_('employees', v);
+      added.push(name + '（' + v.code + '・' + role + '）');
+      if (!hire) notes.push(name + 'さん：名簿の入社日が空です。わかったら名簿に入れてください');
+      notes.push(name + 'さん：時給（報酬単価）を従業員の画面で入力してください');
+      return;
+    }
+    var diff = Object.keys(v).filter(function (k) { return String(e[k] === undefined || e[k] === null ? '' : e[k]) !== String(v[k]); });
+    if (!diff.length) return;
+    var labels = { name: '氏名', email: 'メール', hire_date: '入社日', leave_date: '退職日', on_leave: '休職' };
+    var ch = {}; diff.forEach(function (k) { ch[k] = v[k]; });
+    update_('employees', e._row, ch);
+    updated.push(name + '（' + diff.map(function (k) { return labels[k] + (k === 'on_leave' ? (v[k] ? '：休職中' : '：復帰') : '：' + (v[k] || '空')); }).join('、') + '）');
+  });
+  if (added.length || updated.length) refreshTasks_();
+  var summary = !added.length && !updated.length ? '社員名簿からの変更はありません' :
+    (added.length ? '追加：' + added.join('、') : '') + (added.length && updated.length ? '\n' : '') + (updated.length ? '更新：' + updated.join('、') : '');
+  if (notes.length) summary += '\n要確認：\n・' + notes.join('\n・');
+  if (added.length || updated.length) log_('社員名簿から取り込み', summary.slice(0, 500), sess ? (sess.email || sess.name) : '自動');
+  return { added: added, updated: updated, notes: notes, summary: summary };
 }
 
 function menuInstallTrigger() {
